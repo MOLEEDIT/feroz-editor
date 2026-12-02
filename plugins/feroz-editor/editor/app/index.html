@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Feroz Editor</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="/feroz.css">
+</head>
+<body>
+<header class="intro">
+  <div>
+    <h1>Feroz Editor</h1>
+    <p>Del video crudo al reel editado con los formatos de Feroz Content Lab, sin abrir un programa de edición.</p>
+  </div>
+</header>
+
+<main class="win" aria-label="Ventana de Feroz Editor">
+  <div class="bar">
+    <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
+    <span class="brand">Feroz</span>
+    <div class="modos" role="tablist" aria-label="Modo"><button type="button" data-m="rodaje">Asistente de rodaje</button><button type="button" data-m="editor">Editor</button></div>
+    <span class="crumb"><b id="crumb"></b></span>
+    <div class="progress"><span id="saved"></span><div class="track"><div class="fill" id="fill"></div></div></div>
+  </div>
+  <div class="stage">
+    <div class="orb" aria-hidden="true"></div>
+    <div id="paso"></div>
+  </div>
+  <div class="foot">
+    <nav class="tabs" id="tabs" aria-label="Pasos"></nav>
+    <div class="nav">
+      <button class="btn" id="prev">Atrás</button>
+      <button class="btn main" id="next">Siguiente</button>
+      <span class="hint" id="reelAct"></span>
+    </div>
+  </div>
+</main>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

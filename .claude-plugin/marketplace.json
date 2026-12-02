@@ -1,0 +1,18 @@
+{
+  "name": "feroz-content-lab-editor",
+  "owner": {
+    "name": "Feroz Content Lab"
+  },
+  "metadata": {
+    "description": "Feroz Editor para Claude Code.",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "feroz-editor",
+      "source": "./plugins/feroz-editor",
+      "description": "Feroz Editor: asistente de rodaje y editor de reels de Feroz Content Lab. Formatos Talking Head, 101 y B-roll con frase, corte automático, línea de tiempo, canción y revisión final; el hook de texto sale de la clase Psicología del Hook.",
+      "version": "0.1.0"
+    }
+  ]
+}
