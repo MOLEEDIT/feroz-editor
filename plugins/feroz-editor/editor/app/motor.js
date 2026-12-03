@@ -3,8 +3,27 @@
 export const W = 1080, H = 1920;
 export const SEGURO = { arriba: 250, abajo: 1500, lado: 60 }; // lo de afuera lo tapa Instagram
 const cl = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
-export const CFG = { n: 3, capTam: 1, capY: 0, ganchoTam: 1 };
+export const CFG = { n: 3, capTam: 1, capY: 0, ganchoTam: 1, subCaja: 'min', resColor: '#FFD84D' };
 const SANS = '"Helvetica Neue", Helvetica, Arial, sans-serif';
+const easeOut = (k) => 1 - Math.pow(1 - cl(k), 3);
+const easeIO = (k) => { k = cl(k); return k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2; };
+
+// Fuentes: las que trae el editor y las que la persona sube a su carpeta "fuentes" (se llaman como el archivo).
+export const FUENTES = [{ id: 'Inter' }, { id: 'Montserrat' }, { id: 'Helvetica', css: SANS }, { id: 'Playfair Display', it: 1 }, { id: 'Instrument Serif', it: 1 }];
+const PROPIAS = new Set();
+export async function cargaFuentes() {
+  const L = await fetch('/api/fuentes').then((r) => r.json()).catch(() => []);
+  for (const n of Array.isArray(L) ? L : []) {
+    const id = n.replace(/\.\w+$/, ''); if (PROPIAS.has(id)) continue;
+    try { const f = new FontFace(id, `url("/fuentes/${encodeURIComponent(n)}")`); await f.load(); document.fonts.add(f); PROPIAS.add(id); } catch { /* archivo que no es una fuente */ }
+  }
+  await Promise.all(FUENTES.filter((f) => !f.css).map((f) => document.fonts.load(`${f.it ? 'italic ' : ''}400 40px "${f.id}"`).catch(() => {})));
+  return [...PROPIAS];
+}
+export const fuentesTodas = () => [...PROPIAS, ...FUENTES.map((f) => f.id)];
+const fnt = (id, tam, peso = 400) => { const b = FUENTES.find((f) => f.id === id); return b?.css ? `${peso} ${tam}px ${b.css}` : `${b?.it ? 'italic ' : ''}${peso} ${tam}px "${id}", ${b?.it ? 'serif' : 'sans-serif'}`; };
+const elige = (pedida, ...op) => pedida || op.find((o) => PROPIAS.has(o)) || op[op.length - 1]; // la que pidio la persona; si no, la del estilo de la casa si esta subida
+export const fuenteHook = (hk, cual) => (cual === 2 ? elige(hk.fuente2, 'optitimes-italic', 'Playfair Display') : cual === 3 ? elige(hk.fuente3 || hk.fuente, 'europa-reg', 'Inter') : elige(hk.fuente, 'europa-med', 'Inter'));
 
 // reloj para los montajes, que no tienen un video principal que marque el tiempo
 class Reloj {
@@ -30,7 +49,8 @@ export function normalizar(plan, formato) { // deja el plan con todos los campos
   if (!p.hook) p.hook = { lineas: [...(p.gancho || []), '', '', ''].slice(0, 3), estilo: '', x: 0, y: 0, seg: p.ganchoSeg ?? 3.6 };
   delete p.gancho; delete p.ganchoSeg;
   p.hook.lineas = [...(p.hook.lineas || []), '', '', ''].slice(0, 3);
-  for (const k of ['lista', 'apoyos', 'medios', 'clips']) p[k] = p[k] || [];
+  for (const k of ['lista', 'apoyos', 'medios', 'clips', 'zooms', 'resaltes']) p[k] = p[k] || [];
+  p.hook.fotos = p.hook.fotos || [];
   if (p.formato === 'broll' && p.hook.seg !== 0) p.hook.seg = 0;
   return p;
 }
@@ -140,11 +160,39 @@ export class Motor {
       return out;
     }
     for (const e of this.plan.medios) {
-      if (!P[e.de]) continue;
+      if (!P[e.de] || e.modo === 'fila') continue;
       const t0 = P[e.de].t0, t1 = Math.min(this.dur, t0 + (e.seg || 2.5));
       if (t >= t0 && t < t1) out.push({ item: e, m: this.med[e.n], t0, t1, modo: e.modo || 'delante' });
     }
+    for (const g of this.filas()) { // cada foto entra cuando se nombra; todas se van juntas
+      if (t < g.t0 || t >= g.t1) continue;
+      g.items.forEach((it, k) => { if (t >= it.t0) out.push({ item: it.e, m: this.med[it.e.n], t0: it.t0, t1: g.t1, modo: 'fila', k, n: g.items.length }); });
+    }
     return out;
+  }
+  filas() { // filas de 2 o 3 fotos sobre la cabeza: los apoyos "fila" que se pisan en el tiempo forman un grupo
+    const P = this.pal, G = [];
+    const L = this.plan.medios.filter((e) => e.modo === 'fila' && P[e.de]).map((e) => ({ e, t0: P[e.de].t0, fin: Math.min(this.dur, P[e.de].t0 + (e.seg || 3)) })).sort((a, b) => a.t0 - b.t0);
+    for (const it of L) {
+      const g = G[G.length - 1];
+      if (g && g.items.length < 3 && it.t0 < g.t1) { g.items.push(it); g.t1 = Math.max(g.t1, it.fin); } else G.push({ items: [it], t0: it.t0, t1: it.fin });
+    }
+    return G;
+  }
+  zoom(t) { // acercamiento suave sobre la cara: entra y sale con curva, sin saltos
+    const P = this.pal;
+    for (const z of this.plan.zooms || []) {
+      if (!P[z.de]) continue;
+      const t0 = P[z.de].t0, t1 = Math.min(this.dur, t0 + (z.seg || 3));
+      if (t >= t0 && t < t1) return 1 + ((z.k || 1.15) - 1) * Math.min(easeIO((t - t0) / 0.5), easeIO((t1 - t) / 0.5));
+    }
+    return 1;
+  }
+  conZoom(pinta) { // el zoom se hace alrededor de la cara para que quede centrada, ni muy arriba ni muy abajo
+    const x = this.x, z = this._z || 1;
+    if (z === 1) return pinta();
+    const cx = this.cab.cx, cy = (this.cab.top + this.cab.chin) / 2;
+    x.save(); x.translate(cx, cy); x.scale(z, z); x.translate(-cx, -cy); pinta(); x.restore();
   }
   async alistar(t) { // deja cada video en el cuadro exacto antes de dibujar (para exportar)
     const A = this.activos(t), ps = [];
@@ -177,12 +225,14 @@ export class Motor {
       if (!this.plan.clips.some((c) => this.med[c.n])) this.aviso('Añade tus clips');
       fraseMontaje(this);
     } else {
-      x.drawImage(this.v, 0, 0, 1080, 1920, 0, 0, W, H);
+      this._z = this.zoom(t); this._tira = null;
+      this.conZoom(() => x.drawImage(this.v, 0, 0, 1080, 1920, 0, 0, W, H));
       const fondo = A.find((a) => a.modo === 'completo') || A.find((a) => a.modo === 'detras');
       if (fondo) { // el apoyo ocupa todo el cuadro; si va "detras", la persona queda recortada encima
         if (fondo.m) this.cubrir(fondo.m); else this.marcador(fondo.item.n, 0, 0, W, H);
         if (fondo.modo === 'detras') this.persona(0.62);
-      }
+      } else if (f.hook) this.tiraHook();
+      if (!fondo || fondo.modo !== 'completo') for (const a of A) if (a.modo === 'fila') this.fila(a);
       for (const a of A) if (a.modo === 'delante') this.tarjeta(a);
       f.r?.(this);
       if (f.subs && this.plan.subs !== false && !(f.id === 'yapping' && this.plan.lista.length)) subtitulos(this);
@@ -203,7 +253,29 @@ export class Motor {
     if (m) { x.save(); x.shadowColor = 'rgba(0,0,0,.45)'; x.shadowBlur = 30; x.shadowOffsetY = 8; x.drawImage(m.el, X, Y, w, h); x.restore(); } else this.marcador(e.n, X, Y, w, h);
     this.cajas.push({ item: e, x: X, y: Y, w, h });
   }
-  persona(s) { // la persona recortada con su mascara, pegada al borde de abajo
+  cubreEn(m, X, Y, w, h) { // llena una casilla con la imagen, recortando lo que sobre
+    const x = this.x, k = Math.max(w / m.w, h / m.h);
+    x.save(); x.beginPath(); x.rect(X, Y, w, h); x.clip();
+    x.drawImage(m.el, X + (w - m.w * k) / 2, Y + (h - m.h * k) / 2, m.w * k, m.h * k); x.restore();
+  }
+  fila(a) { // una foto de la fila de 2 o 3 que va sobre la cabeza
+    const x = this.x, n = a.n, w = n >= 3 ? 297 : n === 2 ? 352 : 380, h = n >= 3 ? 345 : n === 2 ? 443 : 440, g = n >= 3 ? 28 : 60;
+    const X = (W - (n * w + (n - 1) * g)) / 2 + a.k * (w + g), Y = cl(this.cab.top - h - 70, 190, 700);
+    const k = easeOut((this.t - a.t0) / 0.28) * cl((a.t1 - this.t) / 0.18), s = 0.94 + 0.06 * k;
+    x.save(); x.globalAlpha = k; x.translate(X + w / 2, Y + h / 2); x.scale(s, s);
+    x.shadowColor = 'rgba(0,0,0,.4)'; x.shadowBlur = 24; x.shadowOffsetY = 6; x.fillStyle = '#111'; x.fillRect(-w / 2, -h / 2, w, h); x.shadowColor = 'transparent';
+    if (a.m) this.cubreEn(a.m, -w / 2, -h / 2, w, h); else this.marcador(a.item.n, -w / 2, -h / 2, w, h);
+    x.restore();
+  }
+  tiraHook() { // hook con imagenes: 1 a 3 fotos en una franja arriba, la persona recortada encima y el texto sobre todo
+    const hk = this.plan.hook, F = (hk.fotos || []).map((n) => this.med[n]).filter((m) => m?.tipo === 'img').slice(0, 3);
+    if (!F.length || (hk.seg > 0 && this.t >= hk.seg)) return;
+    const n = F.length, tres = n === 3, mar = tres ? 50 : 0, g = tres ? 10 : 0, y = tres ? 205 : 150, h = tres ? 435 : 700, w = (W - 2 * mar - g * (n - 1)) / n;
+    F.forEach((m, i) => this.cubreEn(m, mar + i * (w + g), y, w, h));
+    this.recorta(); this.conZoom(() => this.x.drawImage(this.pc, 0, 0));
+    this._tira = { y, h };
+  }
+  recorta() { // deja en this.pc a la persona recortada con su mascara
     if (!this._p) {
       const { mx, px } = this;
       mx.drawImage(this.v, 1080, 0, 540, 960, 0, 0, 270, 480);
@@ -214,6 +286,9 @@ export class Motor {
       px.globalCompositeOperation = 'destination-in'; px.drawImage(this.mc, 0, 0, W, H);
       this._p = true;
     }
+  }
+  persona(s) { // la persona recortada, mas pequena y pegada al borde de abajo
+    this.recorta();
     this.x.drawImage(this.pc, W / 2 - this.cab.cx * s, H - H * s, W * s, H * s);
   }
   rr(X, Y, w, h, r) { const x = this.x; x.beginPath(); x.roundRect(X, Y, w, h, r); }
@@ -233,6 +308,7 @@ export class Motor {
 // limpio: letra fina, sin caja (fondos oscuros).  titular: negrita con sombra y una 3a linea pequena, tipo "(por menos de 100 usd)".
 // caja: negrita blanca sobre caja negra (fondos claros).  sutil: una frase mediana con borde fino (montajes de B-roll).
 export const ESTILOS_HOOK = [
+  { id: 'editorial', nombre: 'Editorial', desc: 'Dos fuentes: línea pequeña en mayúsculas, palabra grande en serif itálica y un paréntesis.' },
   { id: 'titular', nombre: 'Titular', desc: 'Negrita con sombra y una tercera línea pequeña.' },
   { id: 'limpio', nombre: 'Limpio', desc: 'Letra fina, sin caja. Para fondos oscuros.' },
   { id: 'caja', nombre: 'Caja negra', desc: 'Negrita sobre caja negra. Se lee sobre cualquier fondo.' },
@@ -244,11 +320,35 @@ const HK = {
   caja: { f: SANS, peso: 700, tam: 62, inter: 76, tam3: 38, esp: -0.015 },
   sutil: { f: SANS, peso: 600, tam: 48, inter: 62, tam3: 38, esp: 0 },
 };
-function bloqueTexto(M, lineas, estilo, cx, base, escala = 1) { // base = linea base de la ultima linea principal
+// editorial: el estilo de la casa. Linea 1 pequena en mayusculas, linea 2 grande en serif italica, linea 3 entre parentesis.
+function editorial(M, lineas, cx, base, escala, op) {
+  const x = M.x, [a, b, c] = [0, 1, 2].map((i) => String(lineas[i] || '').trim());
+  if (!a && !b && !c) return null;
+  const T = (s) => (op.mayus === false ? s : s.toUpperCase()), ta = 46 * escala;
+  let tb = 150 * escala;
+  x.save(); x.textAlign = 'center'; x.textBaseline = 'alphabetic';
+  const esp = op.esp ?? 0.03; // espacio entre letras, como parte del tamaño
+  const grande = () => { x.font = fnt(fuenteHook(op, 2), tb); x.letterSpacing = (tb * esp * 0.6).toFixed(1) + 'px'; };
+  const chica = (cual) => { x.font = fnt(fuenteHook(op, cual), ta, cual === 1 ? 500 : 400); x.letterSpacing = (ta * (esp + 0.04)).toFixed(1) + 'px'; };
+  grande(); let wb = b ? x.measureText(T(b)).width : 0;
+  if (wb > 990) { tb *= 990 / wb; grande(); wb = 990; }
+  chica(1); const wa = a ? x.measureText(T(a)).width : 0;
+  chica(3); const wc = c ? x.measureText(c).width : 0;
+  if (op.sombra !== false) { x.shadowColor = 'rgba(0,0,0,.55)'; x.shadowBlur = 22; x.shadowOffsetY = 3; }
+  const ya = base - (b ? tb * 0.9 : 0), yc = base + ta * 1.3;
+  if (a) { chica(1); x.fillStyle = op.color || '#fff'; x.fillText(T(a), cx, ya); }
+  if (b) { grande(); x.fillStyle = op.color2 || op.color || '#fff'; x.fillText(T(b), cx, base); }
+  if (c) { chica(3); x.fillStyle = op.color || '#fff'; x.fillText(c, cx, yc); }
+  x.restore();
+  const w = Math.max(wa, wb, wc), y0 = (a ? ya - ta : base - tb * 0.8) - 10, y1 = (c ? yc : base) + 24;
+  return { x: cx - w / 2 - 24, y: y0, w: w + 48, h: y1 - y0 };
+}
+function bloqueTexto(M, lineas, estilo, cx, base, escala = 1, op = {}) { // base = linea base de la ultima linea principal
+  if (estilo === 'editorial') return editorial(M, lineas, cx, base, escala, op);
   const x = M.x, k = HK[estilo] || HK.titular, tam = k.tam * escala, inter = k.inter * escala;
   const L = lineas.slice(0, 2).map((s) => String(s || '').trim()).filter(Boolean), l3 = String(lineas[2] || '').trim();
   if (!L.length && !l3) return null;
-  const fuente = (peso, t) => `${peso} ${t}px ${k.f}`;
+  const fuente = (peso, t) => (op.fuente ? fnt(op.fuente, t, peso) : `${peso} ${t}px ${k.f}`);
   x.save(); x.textAlign = 'center'; x.textBaseline = 'alphabetic';
   x.font = fuente(k.peso, tam); x.letterSpacing = (tam * k.esp).toFixed(1) + 'px';
   let w = Math.max(0, ...L.map((s) => x.measureText(s).width));
@@ -261,7 +361,7 @@ function bloqueTexto(M, lineas, estilo, cx, base, escala = 1) { // base = linea 
     if (estilo === 'titular') { x.shadowColor = 'rgba(0,0,0,.6)'; x.shadowBlur = 18; x.shadowOffsetY = 3; x.lineJoin = 'round'; x.lineWidth = 3; x.strokeStyle = 'rgba(0,0,0,.35)'; x.strokeText(s, cx, y); }
     else if (estilo === 'sutil') { x.shadowColor = 'rgba(0,0,0,.5)'; x.shadowBlur = 6; x.lineJoin = 'round'; x.lineWidth = 5; x.strokeStyle = 'rgba(0,0,0,.75)'; x.strokeText(s, cx, y); x.shadowColor = 'transparent'; }
     else if (estilo === 'limpio') { x.shadowColor = 'rgba(0,0,0,.22)'; x.shadowBlur = 10; }
-    x.fillStyle = '#fff'; x.fillText(s, cx, y);
+    x.fillStyle = op.color || '#fff'; x.fillText(s, cx, y);
   };
   x.font = fuente(k.peso, tam); x.letterSpacing = (tam * k.esp).toFixed(1) + 'px';
   L.forEach((s, i) => pinta(s, y0 + i * inter));
@@ -273,8 +373,9 @@ function hook(M) {
   const hk = M.plan.hook;
   if (hk.seg > 0 && M.t >= hk.seg) return;
   const estilo = hk.estilo || M.sugerido || 'titular', l3 = String(hk.lineas[2] || '').trim();
-  const base = cl(M.cab.top - 28 - (l3 ? 62 : 0), 330, 620) + (hk.y || 0); // justo encima del pelo
-  M.cajaHook = bloqueTexto(M, hk.lineas, estilo, W / 2 + (hk.x || 0), base, M.cfg.ganchoTam);
+  // justo encima del pelo; si el hook lleva imagenes, centrado sobre la franja
+  const base = (M._tira ? cl(M.cab.top - 110, M._tira.y + 200, M._tira.y + M._tira.h * 0.6) : cl(M.cab.top - 28 - (l3 ? 62 : 0), 330, 620)) + (hk.y || 0);
+  M.cajaHook = bloqueTexto(M, hk.lineas, estilo, W / 2 + (hk.x || 0), base, M.cfg.ganchoTam, hk);
 }
 function fraseMontaje(M) { // en un montaje cada clip puede traer su frase; se queda hasta la siguiente
   const C = M.plan.clips, hk = M.plan.hook;
@@ -290,9 +391,24 @@ function subtitulos(M) {
   const x = M.x, ws = M.trozo(Math.min(M.cfg.n, 3)), sz = 62 * M.cfg.capTam;
   if (!ws.length) return;
   const y = cl(M.cab.chin + 165, 1150, H - 420) + M.cfg.capY;
-  x.save(); x.textAlign = 'center'; x.textBaseline = 'alphabetic'; x.letterSpacing = (-sz * 0.04).toFixed(1) + 'px';
-  x.font = `400 ${sz}px ${SANS}`; x.shadowColor = 'rgba(0,0,0,.55)'; x.shadowBlur = 14; x.fillStyle = '#fff';
-  x.fillText(ws.map((p) => p.w.replace(/[.,;:¿?¡!]/g, '')).join(' '), W / 2, y);
+  // todo en minusculas, todo en mayusculas o como se dijo: una sola forma en todo el video
+  const caja = M.cfg.subCaja || 'min', R = new Set(M.plan.resaltes || []);
+  const T = (s) => { s = s.replace(/[.,;:¿?¡!]/g, ''); return caja === 'may' ? s.toUpperCase() : caja === 'min' ? s.toLowerCase() : s; };
+  const normal = `400 ${sz}px ${SANS}`, conRes = M.cfg.subRes !== false; // dos estilos: basicos, o basicos con la palabra resaltada aparte
+  // si la palabra resaltada cerraba la frase anterior, esa frase se queda un momento mas: si no, la palabra apenas se alcanza a ver
+  const n = Math.min(M.cfg.n, 3), ini = Math.floor(M.wi / n) * n, antes = ini > 0 ? M.pal.slice(Math.max(0, ini - n), ini) : [];
+  const WS = conRes && antes.some((p) => R.has(p.i) && M.t - p.t0 < 0.95) ? antes : ws;
+  const fuertes = conRes ? WS.filter((p) => R.has(p.i)) : [], base = WS.filter((p) => !fuertes.includes(p));
+  x.save(); x.textAlign = 'center'; x.textBaseline = 'alphabetic'; x.shadowColor = 'rgba(0,0,0,.55)'; x.shadowBlur = 14;
+  x.font = normal; x.letterSpacing = (-sz * 0.04).toFixed(1) + 'px'; x.fillStyle = '#fff';
+  if (base.length) x.fillText(base.map((p) => T(p.w)).join(' '), W / 2, y);
+  // la palabra resaltada no va dentro de la frase: sale en su propia linea, debajo, y entra subiendo con un fundido cuando se dice
+  const dichas = fuertes.filter((p) => M.t >= p.t0);
+  if (dichas.length) {
+    const k = easeOut((M.t - dichas[0].t0) / 0.35), tam = sz * 1.5;
+    x.globalAlpha = k; x.font = fnt(fuenteHook(M.plan.hook, 2), tam); x.letterSpacing = '0px'; x.fillStyle = M.cfg.resColor || '#FFD84D';
+    x.fillText(dichas.map((p) => T(p.w)).join(' '), W / 2, y + (base.length ? tam * 0.98 : 0) + (1 - k) * 36);
+  }
   x.restore();
 }
 
@@ -340,7 +456,7 @@ function f101(M) {
     const t0 = P[A[i].de].t0, t1 = i < A.length - 1 ? P[A[i + 1].de].t0 : M.dur;
     if (M.t < t0 || M.t >= t1) continue;
     const im = M.imgs[A[i].img];
-    if (im) { const k = Math.min(F101.imgW / im.width, F101.imgH / im.height); x.drawImage(im, W / 2 - im.width * k / 2, y0, im.width * k, im.height * k); }
+    if (im) M.cubreEn({ el: im, w: im.width, h: im.height }, W / 2 - F101.imgW / 2, y0, F101.imgW, cl(M.cab.top - y0 - 16, 210, F101.imgH));
     else M.marcador(A[i].img, W / 2 - 240, y0, 480, F101.imgH);
   }
 }
@@ -348,23 +464,23 @@ function f101(M) {
 // Formatos. Los que no tienen "listo" todavia no estan construidos.
 // peloMin: fraccion del alto por debajo de la cual tiene que empezar el pelo (lo de arriba lo ocupa la grafica).
 export const FORMATOS = [
-  { id: 'basico', familia: 'talking', corto: 'Básico', nombre: 'Talking Head básico', listo: 1, hook: 1, subs: 1, peloMin: 0.22, dur: '30-90 s', tomas: '1 o más tomas',
-    desc: 'Tú a cámara, limpio: sin pausas ni muletillas, hook de texto arriba y subtítulos.',
+  { id: 'basico', corto: 'Raw', nombre: 'Talking Head Raw', listo: 1, hook: 1, subs: 1, peloMin: 0.22, dur: '30-90 s', tomas: '1 o más tomas',
+    desc: 'Tú a cámara, limpio: sin pausas ni muletillas, hook de texto arriba, subtítulos y zooms suaves. Sin imágenes.',
     regla: 'Deja aire sobre la cabeza: ahí va el hook de texto.',
     guia: ['Celular parado, a la altura de los ojos.', 'Deja aire sobre la cabeza: el pelo debe empezar más abajo del primer quinto de la pantalla.', 'Si te equivocas, repite la frase completa: me quedo con el último intento.', 'Habla de corrido; las pausas las quito yo.'] },
-  { id: 'yapping', familia: 'talking', corto: 'Con lista', nombre: 'Talking Head con lista', listo: 1, hook: 1, subs: 1, r: yapping, peloMin: 0.22, dur: '45-90 s', tomas: '1 o más tomas',
+  { id: 'yapping', corto: 'Con lista', nombre: 'Talking Head con lista', hook: 1, subs: 1, r: yapping, peloMin: 0.22, dur: '45-90 s', tomas: '1 o más tomas',
     desc: 'Tú a cámara contando una lista. Hook arriba y el título de cada punto sobre el pecho.',
     regla: 'Deja aire sobre la cabeza: ahí va el hook de texto.',
     guia: ['Di el número o el nombre de cada punto al empezarlo: ahí entra su título.', 'Deja el pecho libre (sin manos quietas ahí): los títulos van sobre el pecho.', 'Deja aire sobre la cabeza para el hook.', 'Entre 5 y 10 puntos; más de 90 segundos se hace largo.'] },
-  { id: 'pro', familia: 'talking', corto: 'Con apoyos', nombre: 'Talking Head con apoyos', listo: 1, hook: 1, subs: 1, medios: 1, peloMin: 0.22, dur: '45-100 s', tomas: '1 toma + imágenes y B-roll',
-    desc: 'Tú a cámara y, mientras hablas, imágenes delante o detrás de ti y B-roll a pantalla completa.',
+  { id: 'pro', corto: 'Maxing 101', nombre: 'Maxing 101', listo: 1, hook: 1, subs: 1, medios: 1, peloMin: 0.22, dur: '45-100 s', tomas: '1 toma + imágenes y B-roll',
+    desc: 'Tú a cámara con todo: hook con imágenes, filas de fotos tuyas y de Pinterest sobre la cabeza, B-roll a pantalla completa, zooms y palabras resaltadas.',
     regla: 'Deja aire sobre la cabeza y el pecho libre: ahí van el hook y las imágenes.',
     guia: ['Graba la toma a cámara igual que el Básico.', 'Ten listas las imágenes de lo que nombras: una por idea.', 'Graba B-roll vertical de 3 a 5 segundos de lo que cuentas; entra a pantalla completa mientras sigue tu voz.', 'Fondo sencillo: las imágenes van encima y un fondo cargado las pelea.'] },
-  { id: 'f101', nombre: '101', listo: 1, subs: 1, r: f101, apoyos: 1, peloMin: 0.37, dur: '45-60 s', tomas: '1 toma + imágenes',
-    desc: 'Tú a cámara. Título fijo en caja negra, una imagen de apoyo por idea y subtítulos finos.',
+  { id: 'f101', corto: 'Storytelling', nombre: 'Storytelling Maxing', listo: 1, subs: 1, r: f101, apoyos: 1, peloMin: 0.37, dur: '45-60 s', tomas: '1 toma + imágenes',
+    desc: 'Tú a cámara contando algo. Título fijo en caja negra y, debajo, una imagen que cambia con cada idea que vas diciendo.',
     regla: 'Graba con la cabeza baja en el cuadro: arriba van el título y la imagen.',
     guia: ['Cabeza baja en el cuadro: el pelo debe empezar más abajo de un tercio de la pantalla.', 'Una idea cada 2 o 3 segundos, cada una con su imagen.', 'Frases cortas: los subtítulos salen de 1 a 3 palabras.'] },
-  { id: 'broll', nombre: 'B-roll con frase', listo: 1, montaje: 1, dur: '10-20 s', tomas: '5-8 clips + canción',
+  { id: 'broll', nombre: 'B-roll con frase', montaje: 1, dur: '10-20 s', tomas: '5-8 clips + canción',
     desc: 'Montaje de tus clips con una frase encima y una canción. Sin hablar a cámara.',
     regla: 'Clips verticales de 2 o 3 segundos cada uno.',
     guia: ['De 5 a 8 clips verticales, 2 o 3 segundos cada uno.', 'La frase es una sola línea corta; puedes cambiarla a mitad del video para el contraste (antes / después).', 'Elige la canción antes de montar: los cortes se sienten mejor si caen con el ritmo.'] },

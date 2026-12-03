@@ -1,4 +1,4 @@
-import { Motor, FORMATOS, ESTILOS_HOOK, SEGURO, normalizar, W, H } from '/motor.js';
+import { Motor, FORMATOS, ESTILOS_HOOK, SEGURO, normalizar, W, H, cargaFuentes, fuentesTodas, fuenteHook } from '/motor.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const h = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild; };
@@ -14,29 +14,40 @@ const lienzo = document.createElement('canvas');
 const M = new Motor(lienzo);
 window.M = M;
 let modo = 'editor', paso = 0, id = null, formato = LISTOS[0].id, exportando = false, zonas = true, proyectos = [], proc = null;
-let canciones = [], pps = 40, tlScroll = 0, guiaDe = LISTOS[0].id;
+let banco = [], canciones = [], pps = 40, tlScroll = 0, guiaDe = LISTOS[0].id;
 const vistos = new Set([0]), revisiones = {};
 
-let pendiente = 0;
-const guardar = (que, dato) => fetch(`/api/guardar/${id}/${que}`, { method: 'POST', body: JSON.stringify(dato, (k, v) => (k[0] === '_' ? undefined : v), 1) });
+let pendiente = 0, cortando = false;
+const SIN_ = (k, v) => (k[0] === '_' ? undefined : v);
+const ocupado = () => cortando || exportando;
+// mientras se corta el video no hay reel cargado: guardar ahi escribiria un plan vacio encima del bueno
+const guardar = (que, dato) => (cortando && que === 'plan') ? Promise.resolve() : fetch(`/api/guardar/${id}/${que}`, { method: 'POST', body: JSON.stringify(dato, SIN_, 1) });
 const guardarPlan = () => { clearTimeout(pendiente); pendiente = setTimeout(() => guardar('plan', M.plan), 250); };
 const cerca = (t) => { let k = 0, d = Infinity; M.pal.forEach((p, i) => { const e = Math.abs(p.t0 - t); if (e < d) { d = e; k = i; } }); return k; };
 const t0de = (i) => M.pal[i]?.t0 || 0;
 
 async function abrir(pid) {
+  for (;;) { // si el programa todavia esta cortando este reel (p. ej. se recargo la pagina), se espera
+    const e = await fetch('/api/estado/' + pid).then((r) => r.json()).catch(() => ({}));
+    if (e.fase !== 'cortar') break;
+    if (!cortando) $('#paso').replaceChildren(h(`<section class="step"><div class="say"><h2>Cortando el video…</h2><p>Tarda unos minutos. No cierres esta página: se actualiza sola cuando termine y tu edición sigue guardada.</p></div></section>`));
+    await new Promise((ok) => setTimeout(ok, 2000));
+  }
   await M.cargar(pid);
   id = pid; formato = fmt(M.plan.formato).id;
   history.replaceState(null, '', '?p=' + pid);
 }
 function cerrar() { M.soltar(); id = null; history.replaceState(null, '', location.pathname); }
 async function listar() {
-  [proyectos, canciones] = await Promise.all([fetch('/api/proyectos').then((r) => r.json()).catch(() => []), fetch('/api/canciones').then((r) => r.json()).catch(() => [])]);
+  [proyectos, canciones, banco] = await Promise.all(['proyectos', 'canciones', 'banco'].map((q) => fetch('/api/' + q).then((r) => r.json()).then((x) => (Array.isArray(x) ? x : [])).catch(() => [])));
 }
 async function recargarMedios() { await M.cargarMedios((await (await fetch('/api/proyecto/' + id)).json()).medios); M.recalc(); }
 
 function bucle() {
   if (M.listo && !exportando && lienzo.isConnected) {
-    const t = M.v.currentTime;
+    let t = M.v.currentTime;
+    const salta = !M.v.paused && M.corte?._pend?.find(([a, b]) => t >= a && t < b - 0.03); // lo marcado para cortar ya no se oye
+    if (salta) { t = Math.min(salta[1], M.dur - 0.02); M.v.currentTime = t; }
     M.dibujar(t); M.sonar();
     const b = $('#barra'); if (b && document.activeElement !== b) b.value = 1000 * t / M.dur;
     const r = $('#reloj'); if (r) r.textContent = `${reloj(t)} / ${reloj(M.dur)}`;
@@ -159,10 +170,9 @@ async function miniaturas(p) { // cada formato dibujado sobre un cuadro de tu pr
 }
 // Los formatos se agrupan por familia; al tocar una tarjeta se abre un pop-up con sus estilos y un video de muestra.
 const GRUPOS = [
-  { id: 'talking', nombre: 'Talking Head', ids: ['basico', 'pro', 'yapping'], maq: 'basico', dur: '30-100 s', tomas: '3 estilos', desc: 'Tú hablando a cámara. Elige el estilo: básico, con apoyos o con lista.' },
-  { id: 'f101', nombre: '101', ids: ['f101'], maq: 'f101' },
-  { id: 'broll', nombre: 'B-roll con frase', ids: ['broll'], maq: 'broll' },
-  { id: 'cta', nombre: 'Tarjetas y CTA', ids: ['cta'], maq: 'cta' },
+  { id: 'raw', nombre: 'Talking Head Raw', ids: ['basico'], maq: 'basico' },
+  { id: 'maxing', nombre: 'Maxing 101', ids: ['pro'], maq: 'pro' },
+  { id: 'story', nombre: 'Storytelling Maxing', ids: ['f101'], maq: 'f101' },
 ];
 const PREVIA = { basico: 'Hecho con Feroz Editor', pro: 'Reel de referencia de @arjuvm', yapping: 'Reel de referencia de @arjuvm', f101: 'Reel de referencia de @arjuvm', broll: 'Reel de referencia de @arjuvm' };
 let sobreMiVideo = false;
@@ -337,14 +347,15 @@ function vPalabras() {
     <div class="words">
       <div class="stat"><div><strong>${reloj(M.corte?.dur || M.meta.crudo || M.dur)}</strong><small>crudo</small></div><span class="arrow">→</span><div><strong>${reloj(M.dur)}</strong><small>reel</small></div></div>
       <div class="transcript"></div>
-      <div class="keys"><span><s>tachado</s> = sale del video</span><span><i style="background:var(--bad-soft)">rojo</i> = toma repetida</span><span id="res"></span></div>
+      <div class="keys"><span><s>tachado</s> = sale del video</span>${M.corte?.fuera?.length ? `<span>${M.corte.fuera.length} corte(s) hechos en la línea de tiempo <button class="btn mini" id="sinFuera">Devolverlos</button></span>` : ''}<span><i style="background:var(--bad-soft)">rojo</i> = toma repetida</span><span id="res"></span></div>
       <div class="row"><button class="btn main" id="aplica" disabled>Aplicar el corte</button><button class="btn" id="deshace" disabled>Deshacer cambios</button><button class="btn" id="sig">Seguir a la edición</button></div>
       <p class="aviso" id="est" style="text-align:center;margin-top:10px"></p>
     </div></section>`);
   const c = $('.transcript', p);
   $('#sig', p).onclick = () => ir(4);
   if (!M.corte) { c.textContent = M.pal.map((w) => w.w).join(' '); return p; }
-  const E = M.corte.palabras, antes = E.map((w) => w.q);
+  // la base se guarda una sola vez: si la persona cambia de paso y vuelve, sus cambios sin aplicar siguen ahi
+  const E = M.corte.palabras, antes = (M.corte._antes ??= E.map((w) => w.q));
   const resumen = () => {
     const cambios = E.filter((w, i) => w.q !== antes[i]).length;
     $('#res', p).textContent = cambios ? `${cambios} cambio(s) sin aplicar` : '';
@@ -357,17 +368,13 @@ function vPalabras() {
     s._pinta(); c.append(s, ' ');
     return s;
   });
+  if ($('#sinFuera', p)) $('#sinFuera', p).onclick = async () => { if (!confirm('Vuelven al video los tramos que cortaste en la línea de tiempo. Hay que volver a cortar el video (tarda unos minutos).')) return; M.corte.fuera = []; delete M.corte._pend; delete M.corte._base; p.querySelectorAll('.btn').forEach((b) => (b.disabled = true)); $('#est', p).textContent = 'Cortando el video…'; await aplicarCorte(); };
   $('#deshace', p).onclick = () => { E.forEach((w, i) => { w.q = antes[i]; }); spans.forEach((s) => s._pinta()); resumen(); };
   $('#aplica', p).onclick = async () => {
     p.querySelectorAll('.btn').forEach((b) => (b.disabled = true));
-    $('#est', p).className = 'aviso'; $('#est', p).textContent = 'Cortando el video… tarda unos minutos.';
-    clearTimeout(pendiente); await guardar('plan', M.plan);
-    const corte = M.corte, pid = id; M.soltar();
-    const r = await fetch('/api/corte/' + pid, { method: 'POST', body: JSON.stringify(corte, null, 1) }).catch(() => null);
-    const j = r ? await r.json().catch(() => ({})) : {};
-    await abrir(pid).catch(() => {});
-    pintar();
-    if (!r?.ok) { $('#est').className = 'aviso mal'; $('#est').textContent = 'No se pudo cortar: ' + (j.error || 'sin conexión con el programa'); }
+    $('#est', p).className = 'aviso'; $('#est', p).textContent = 'Cortando el video… tarda unos minutos. No cambies de paso ni cierres la página: tu edición está guardada.';
+    const err = await aplicarCorte();
+    if (err && $('#est')) { $('#est').className = 'aviso mal'; $('#est').textContent = 'No se pudo cortar: ' + err; }
   };
   resumen();
   return p;
@@ -400,7 +407,7 @@ function campoHook(p) {
   $('#seg', d).oninput = (e) => { hk.seg = Number(e.target.value); seg(); guardarPlan(); };
   $('#seg', d).onchange = () => pintar();
   $('#centra', d).onclick = () => { hk.x = hk.y = 0; guardarPlan(); };
-  seg(); p.append(d);
+  seg(); opcionesHook(d, hk); propuestasHook(d, hk); p.append(d);
 }
 function campoLista(p) {
   const pl = M.plan;
@@ -426,23 +433,25 @@ function campoMedios(p) {
     const m = M.med[e.n];
     const f = h(`<div class="fila cuatro"><button class="t" title="Ir a este momento">${reloj(t0de(e.de))}</button>
       <label class="mini-img ${m ? 'llena' : ''}"><i ${miniMedio(m)}></i><input type="file" accept="image/*,video/*" hidden></label>
-      <select aria-label="Dónde va">${[['delante', 'Delante de ti'], ['detras', 'Detrás de ti'], ['completo', 'Pantalla completa']].map(([k, n]) => `<option value="${k}" ${k === (e.modo || 'delante') ? 'selected' : ''}>${n}</option>`).join('')}</select>
+      <select aria-label="Dónde va">${[['fila', 'Fila arriba (2 o 3)'], ['delante', 'Delante de ti'], ['detras', 'Detrás de ti'], ['completo', 'Pantalla completa']].map(([k, n]) => `<option value="${k}" ${k === (e.modo || 'delante') ? 'selected' : ''}>${n}</option>`).join('')}</select>
       <button class="x" aria-label="Quitar">✕</button></div>`);
     $('.t', f).onclick = () => { M.v.currentTime = t0de(e.de) + 0.05; };
-    $('input', f).onchange = async (ev) => { if (await subeMedio(e.n, ev.target.files[0])) pintar(); };
-    $('select', f).onchange = (ev) => { e.modo = ev.target.value; guardarPlan(); };
+    $('input', f).onchange = async (ev) => { if (await subeMedio(e.n, ev.target.files[0])) { delete e.src; guardarPlan(); pintar(); } };
+    if (e.src) { const c = h('<button class="btn mini" title="Ver otras opciones parecidas">↻</button>'); c.onclick = () => popCambiar(e, pl); $('.x', f).before(c); }
+    $('select', f).onchange = (ev) => { e.modo = ev.target.value; guardarPlan(); pintar(); };
     $('.x', f).onclick = async () => { pl.medios.splice(pl.medios.indexOf(e), 1); guardarPlan(); await fetch(`/api/medio/${id}/${nn(e.n)}`, { method: 'DELETE' }); await recargarMedios(); pintar(); };
     $('.filas', b).append(f);
   });
   $('#mas', b).onchange = async (ev) => {
     const f = ev.target.files[0]; if (!f) return;
     M.v.pause(); const de = M.wi;
-    let n = 1; while (pl.medios.some((e) => e.n === n)) n++;
+    const n = libreN(pl);
     $('#estM', b).textContent = f.type.startsWith('video/') ? 'Preparando el clip…' : 'Subiendo…';
     if (n > 99 || !(await subeMedio(n, f))) { $('#estM', b).textContent = 'No se pudo subir.'; return; }
     const esVid = f.type.startsWith('video/');
     pl.medios.push({ de, n, modo: esVid ? 'completo' : 'delante', seg: esVid ? Math.min(4, M.med[n]?.dur || 3) : 2.5 }); guardarPlan(); pintar();
   };
+  bancoApoyos(b, pl);
   p.append(b);
 }
 function campo101(p) {
@@ -555,7 +564,7 @@ function lineaTiempo() {
       mover: (t) => { e.de = cerca(t); }, estirar: (t) => { e.seg = Math.max(0.8, t - t0de(e.de)); } }))]);
   }
   if (f.medios) pistas.push(['Apoyos', pl.medios.map((e) => ({ t0: () => t0de(e.de), t1: () => Math.min(M.dur, t0de(e.de) + (e.seg || 2.5)), cls: 'apoyo ' + (e.modo || 'delante'), med: M.med[e.n],
-    texto: () => ({ delante: 'Delante', detras: 'Detrás', completo: 'Completa' }[e.modo || 'delante']),
+    texto: () => ({ fila: 'Fila', delante: 'Delante', detras: 'Detrás', completo: 'Completa' }[e.modo || 'delante']),
     mover: (t) => { e.de = cerca(t); }, estirar: (t) => { e.seg = Math.max(0.5, t - t0de(e.de)); } }))]);
   if (f.apoyos) {
     const A = () => pl.apoyos.filter((e) => P[e.de]).sort((a, b) => a.de - b.de);
@@ -564,6 +573,8 @@ function lineaTiempo() {
   }
   if (M.montaje) pistas.push(['Clips', pl.clips.filter((c) => M.med[c.n]).map((c, i) => ({ t0: () => c._t0, t1: () => c._t1, cls: 'apoyo completo', med: M.med[c.n], texto: () => `${i + 1}${c.frase ? ' · ' + c.frase : ''}`,
     estirar: (t) => { c.seg = cl(Math.round((t - c._t0) * 10) / 10, 0.3, M.med[c.n].tipo === 'vid' ? M.med[c.n].dur : 30); M.recalc(); } }))]);
+  if (!M.montaje && pl.zooms.length) pistas.push(['Zoom', pl.zooms.filter((z) => P[z.de]).map((z) => ({ t0: () => t0de(z.de), t1: () => Math.min(M.dur, t0de(z.de) + (z.seg || 3)), cls: 'zoomb', texto: () => `+${Math.round(((z.k || 1.15) - 1) * 100)} %`,
+    mover: (t) => { z.de = cerca(t); }, estirar: (t) => { z.seg = Math.max(1.2, Math.round((t - t0de(z.de)) * 10) / 10); } }))]);
   if (pl.cancion?.archivo) pistas.push(['Canción', [{ t0: () => 0, t1: () => M.dur, cls: 'cancion', texto: () => '♪ ' + pl.cancion.archivo }]]);
 
   const todos = [];
@@ -592,11 +603,15 @@ function lineaTiempo() {
     }
     inn.append(fila);
   }
+  if (!M.montaje && M.corte) pistaAudio(d, inn, sc, nombres);
   if (P.length) { // tus palabras, para ver donde cae cada cosa
     nombres.append(h('<span>Palabras</span>'));
     const fila = h('<div class="tl-pista pal"></div>');
-    fila.innerHTML = P.map((w) => `<b style="left:${w.t0 * pps}px;width:${Math.max(4, (w.t1 - w.t0) * pps - 1)}px">${esc(w.w)}</b>`).join('');
-    fila.onclick = ir; inn.append(fila);
+    const R = new Set(pl.resaltes || []);
+    fila.innerHTML = P.map((w, i) => `<b data-i="${i}" class="${R.has(i) ? 'res' : ''}" title="Doble clic: resaltarla" style="left:${w.t0 * pps}px;width:${Math.max(4, (w.t1 - w.t0) * pps - 1)}px">${esc(w.w)}</b>`).join('');
+    fila.onclick = ir;
+    fila.ondblclick = (ev) => { const i = Number(ev.target.dataset?.i); if (!Number.isInteger(i)) return; const k = pl.resaltes.indexOf(i); if (k >= 0) pl.resaltes.splice(k, 1); else pl.resaltes.push(i); guardarPlan(); tlScroll = sc.scrollLeft; pintar(); };
+    inn.append(fila);
   }
   coloca();
   d.querySelectorAll('[data-z]').forEach((b) => (b.onclick = () => { const c = (sc.scrollLeft + sc.clientWidth / 2) / pps; pps = cl(pps * Number(b.dataset.z), 8, 240); tlScroll = Math.max(0, c * pps - sc.clientWidth / 2); pintar(); }));
@@ -613,6 +628,8 @@ function vEdicion() {
     <div class="render"><div class="izq"></div><div class="campos"></div></div><div class="tl-hueco"></div>
     <div class="row" style="margin-top:20px"><button class="btn main" id="sig">Me gusta, exporta</button></div></section>`);
   $('.izq', p).append(visor());
+  const solo = h(`<div class="row" style="margin:0 0 16px;gap:12px"><button class="btn main" id="solo">✦ Que el editor lo edite solo</button><span class="aviso" id="estS">${f.id === 'basico' ? 'Pone el hook, los zooms suaves y las palabras resaltadas.' : f.id === 'pro' ? 'Pone el hook con imágenes, las filas de fotos, el B-roll, los zooms y las palabras resaltadas.' : f.id === 'f101' ? 'Pone el título, una imagen por cada idea, los zooms y las palabras resaltadas.' : ''} Después corriges lo que quieras.</span></div>`);
+  if (['basico', 'pro', 'f101'].includes(f.id)) { $('.render', p).before(solo); $('#solo', solo).onclick = async () => { p.querySelectorAll('button').forEach((b) => (b.disabled = true)); await editarSolo($('#estS', solo)); }; }
   const c = $('.campos', p);
   if (f.hook) campoHook(c);
   if (f.id === 'yapping') campoLista(c);
@@ -620,6 +637,7 @@ function vEdicion() {
   if (f.id === 'f101') campo101(c);
   if (M.montaje) campoClips(c);
   campoCancion(c);
+  if (!M.montaje) campoRitmo(c);
   if (!M.montaje) c.append(h(`<div class="campo"><h4>Ajustes</h4><div class="dos">${deslizador('ganchoTam', f.id === 'f101' ? 'Tamaño del título' : 'Tamaño del hook', 0.7, 1.3, 0.05)}${deslizador('capTam', 'Tamaño del texto de abajo', 0.7, 1.4, 0.05)}</div>${deslizador('capY', 'Altura del texto de abajo', -250, 250, 10)}</div>`));
   else c.append(h(`<div class="campo"><h4>Ajustes</h4>${deslizador('ganchoTam', 'Tamaño de la frase', 0.7, 1.6, 0.05)}</div>`));
   p.querySelectorAll('[data-cfg]').forEach((r) => (r.oninput = () => { M.cfg[r.dataset.cfg] = Number(r.value); guardar('cfg', M.cfg); }));
@@ -628,12 +646,418 @@ function vEdicion() {
   return p;
 }
 
+// ---------- corte desde la linea de tiempo ----------
+// La onda del audio deja ver los silencios; lo que se marque aqui se quita del video crudo (corte.fuera, en segundos del crudo).
+let onda = null, sel = null;
+async function traeOnda() {
+  if (onda?.id === id && onda.dur === M.dur) return;
+  const pid = id, dur = M.dur; onda = { id: pid, dur, p: [] };
+  const r = await fetch('/api/onda/' + pid).then((x) => x.json()).catch(() => null);
+  if (id !== pid) return;
+  onda = { id: pid, dur, p: r?.p || [], porSeg: r?.porSeg || 50 };
+  if (onda.p.length && paso === 4 && !ocupado()) pintar();
+}
+const aCrudo = (t) => { // segundo del reel -> segundo del video crudo
+  const mp = M.meta.mapa; let ac = 0;
+  for (const [a, b] of mp) { if (t <= ac + (b - a) + 1e-6) return Math.round((a + Math.max(0, t - ac)) * 1000) / 1000; ac += b - a; }
+  return mp[mp.length - 1][1];
+};
+function silencios() { // tramos del reel donde no suena nada
+  const p = onda?.p || [], n = onda?.porSeg || 50; if (!p.length) return [];
+  const ord = [...p].sort((a, b) => a - b), umbral = Math.max(0.012, 0.09 * ord[Math.floor(ord.length * 0.95)]);
+  const pend = M.corte?._pend || [], Z = []; let ini = -1;
+  for (let i = 0; i <= p.length; i++) {
+    const calla = i < p.length && p[i] < umbral;
+    if (calla && ini < 0) ini = i;
+    if (!calla && ini >= 0) {
+      const a = ini / n + 0.07, b = Math.min(M.dur, i / n) - 0.07;
+      if (b - a >= 0.3 && !pend.some(([x, y]) => a < y && b > x)) Z.push([a, b]);
+      ini = -1;
+    }
+  }
+  return Z;
+}
+function cortaTramo(t0, t1) {
+  const c = M.corte; if (!c || !M.meta.mapa || t1 - t0 < 0.05) return;
+  c._base ??= { fuera: structuredClone(c.fuera || []), q: c.palabras.map((w) => w.q) };
+  (c.fuera ??= []).push([aCrudo(t0), aCrudo(t1)]);
+  for (const w of M.pal) { const m = (w.t0 + w.t1) / 2; if (m > t0 && m < t1 && c.palabras[w.c]) c.palabras[w.c].q = 'manual'; }
+  (c._pend ??= []).push([t0, t1]);
+}
+function deshaceCortes() {
+  const c = M.corte; if (!c?._base) return;
+  c.fuera = c._base.fuera; c.palabras.forEach((w, i) => { w.q = c._base.q[i]; }); delete c._base; delete c._pend;
+}
+async function aplicarCorte() { // vuelve a cortar el video crudo con lo que diga M.corte; devuelve el error, si lo hubo
+  clearTimeout(pendiente); await guardar('plan', M.plan);
+  const corte = M.corte, pid = id; cortando = true; candado(); M.soltar();
+  const r = await fetch('/api/corte/' + pid, { method: 'POST', body: JSON.stringify(corte, SIN_, 1) }).catch(() => null);
+  const j = r ? await r.json().catch(() => ({})) : {};
+  await abrir(pid).catch(() => {});
+  cortando = false; onda = null; sel = null;
+  pintar();
+  return r?.ok ? '' : (j.error || 'sin conexión con el programa');
+}
+function pistaAudio(d, inn, sc, nombres) {
+  const fino = (t) => `${reloj(t)}.${Math.floor((t % 1) * 10)}`;
+  const barra = h('<div class="tl-corte"></div>'); $('.tl-top', d).after(barra);
+  if (!M.meta.mapa) { barra.append(h('<span class="aviso">Para cortar silencios aquí, aplica el corte una vez en «Tus palabras».</span>')); return; }
+  traeOnda();
+  nombres.append(h('<span class="alto">Audio</span>'));
+  const fila = h('<div class="tl-pista audio"><canvas></canvas></div>'), cv = $('canvas', fila);
+  const ancho = Math.ceil(M.dur * pps), w = Math.min(ancho, 16000), p = onda?.p || [];
+  cv.width = w; cv.height = 48; cv.style.width = ancho + 'px';
+  const g = cv.getContext('2d'); g.fillStyle = '#a97bff';
+  if (p.length) { const tope = Math.max(0.05, ...p); for (let x = 0; x < w; x++) { const a = Math.floor(x / w * p.length), b = Math.max(a + 1, Math.floor((x + 1) / w * p.length)); let m = 0; for (let i = a; i < b; i++) m = Math.max(m, p[i] || 0); const y = Math.max(1, m / tope * 46); g.fillRect(x, 24 - y / 2, 1, y); } }
+  const Z = silencios(), pend = M.corte?._pend || [];
+  for (const [a, b] of Z) {
+    const z = h(`<button class="zona sil" style="left:${a * pps}px;width:${Math.max(4, (b - a) * pps)}px" title="Silencio de ${(b - a).toFixed(1)} s · clic para marcarlo"></button>`);
+    z.onpointerdown = (e) => e.stopPropagation(); z.onclick = () => { sel = [a, b]; tlScroll = sc.scrollLeft; pintar(); };
+    fila.append(z);
+  }
+  for (const [a, b] of pend) inn.append(h(`<i class="zona fuera" style="left:${a * pps}px;width:${Math.max(2, (b - a) * pps)}px"></i>`));
+  const marca = h('<i class="zona sel" hidden></i>'); fila.append(marca);
+  const pon = () => { marca.hidden = !sel; if (sel) { marca.style.left = sel[0] * pps + 'px'; marca.style.width = Math.max(2, (sel[1] - sel[0]) * pps) + 'px'; } };
+  pon();
+  fila.onpointerdown = (ev) => { // arrastrar sobre la onda marca un tramo; un clic solo lleva el video ahi
+    ev.preventDefault(); try { fila.setPointerCapture(ev.pointerId); } catch { /* puntero que ya se solto */ }
+    const x0 = ev.clientX, t = (e) => cl((e.clientX - inn.getBoundingClientRect().left) / pps, 0, M.dur); const ta = t(ev); let movio = false;
+    fila.onpointermove = (e) => { if (Math.abs(e.clientX - x0) < 4 && !movio) return; movio = true; const tb = t(e); sel = [Math.min(ta, tb), Math.max(ta, tb)]; pon(); };
+    fila.onpointerup = () => { fila.onpointermove = fila.onpointerup = null; if (!movio) { M.v.currentTime = Math.min(ta, M.dur - 0.01); if (sel) { sel = null; tlScroll = sc.scrollLeft; pintar(); } } else { tlScroll = sc.scrollLeft; pintar(); } };
+  };
+  inn.append(fila);
+  // botones del corte
+  if (sel) {
+    barra.append(h(`<span class="aviso">Marcado ${fino(sel[0])} → ${fino(sel[1])} (${(sel[1] - sel[0]).toFixed(1)} s)</span>`));
+    const oir = h('<button class="btn mini">▶ Oírlo</button>'), cortar = h('<button class="btn mini main">✂ Cortar esto</button>'), no = h('<button class="btn mini">Cancelar</button>');
+    oir.onclick = () => { const fin = sel[1]; M.v.currentTime = sel[0]; M.v.play(); const para = () => { if (M.v.currentTime >= fin || M.v.paused) { M.v.pause(); M.v.removeEventListener('timeupdate', para); } }; M.v.addEventListener('timeupdate', para); };
+    cortar.onclick = () => { cortaTramo(sel[0], sel[1]); sel = null; tlScroll = sc.scrollLeft; pintar(); };
+    no.onclick = () => { sel = null; tlScroll = sc.scrollLeft; pintar(); };
+    barra.append(oir, cortar, no);
+  } else if (!pend.length) barra.append(h(`<span class="aviso">${p.length ? 'Arrastra sobre la onda del audio para marcar lo que quieres quitar' + (Z.length ? ', o haz clic en un silencio (zonas amarillas).' : '.') : 'Leyendo el audio…'}</span>`));
+  if (Z.length && !sel) { const b = h(`<button class="btn mini">Quitar los ${Z.length} silencio(s)</button>`); b.onclick = () => { Z.forEach(([a, c]) => cortaTramo(a, c)); tlScroll = sc.scrollLeft; pintar(); }; barra.append(b); }
+  if (pend.length) {
+    const total = pend.reduce((s, [a, b]) => s + b - a, 0);
+    const ap = h(`<button class="btn mini main">Aplicar ${pend.length} corte(s) · −${total.toFixed(1)} s</button>`), des = h('<button class="btn mini">Deshacer</button>'), est = h('<span class="aviso"></span>');
+    ap.onclick = async () => { d.querySelectorAll('button').forEach((b) => (b.disabled = true)); est.textContent = 'Cortando el video… tarda unos minutos. No cierres la página.'; const err = await aplicarCorte(); if (err) alert('No se pudo cortar: ' + err); };
+    des.onclick = () => { deshaceCortes(); tlScroll = sc.scrollLeft; pintar(); };
+    barra.append(ap, des, est);
+  }
+}
+
+// ---------- hook con la clase Psicologia del Hook ----------
+// El editor propone hooks ya armados (texto + imagenes del banco) y los muestra en un pop-up, dibujados sobre el video de la persona.
+const hooks = {}; // id -> { estado: 'pidiendo' | 'listo' | 'error', variantes, recomendada, error }
+async function pideHook() {
+  const pid = id; hooks[pid] = { estado: 'pidiendo' };
+  const r = await fetch('/api/hook/' + pid, { method: 'POST' }).then((x) => x.json()).catch(() => ({ error: 'sin conexión con el programa' }));
+  hooks[pid] = r.variantes?.length ? { estado: 'listo', ...r } : { estado: 'error', error: r.error || 'no llegó ninguna propuesta' };
+  return hooks[pid];
+}
+const cargaImagen = (src) => new Promise((ok) => { const im = new Image(); im.onload = () => ok(im); im.onerror = () => ok(null); im.src = src; });
+async function popHooks(otra) {
+  document.querySelector('.modal')?.remove();
+  const pid = id, hk = M.plan.hook;
+  const m = h(`<div class="modal" role="dialog" aria-modal="true" aria-label="Hooks propuestos"><div class="modal-caja ancha">
+    <header><div><h2>Elige tu hook</h2><p>Propuestos con la clase Psicología del Hook, sobre tu propio video. Clic en el que te guste; después puedes cambiarle el texto, la fuente y los colores.</p></div>
+      <button class="btn mini" id="otros" hidden>Proponer otros</button><button class="cierra" aria-label="Cerrar">✕</button></header>
+    <p class="aviso" id="estH">Leyendo lo que dijiste y armando los hooks… tarda cerca de un minuto.</p><div class="estilos n3 hooks"></div></div></div>`);
+  const cierra = () => { m.remove(); document.removeEventListener('keydown', tecla); for (const k of Object.keys(M.med)) if (Number(k) >= 900) delete M.med[k]; };
+  const tecla = (e) => { if (e.key === 'Escape') cierra(); };
+  $('.cierra', m).onclick = cierra; m.onclick = (e) => { if (e.target === m) cierra(); };
+  document.addEventListener('keydown', tecla); document.body.append(m);
+  if (otra || hooks[pid]?.estado !== 'listo') { $('#estH', m).textContent = 'Buscando imágenes en Pinterest para este video…'; await buscaPinterest(); if (m.isConnected) $('#estH', m).textContent = 'Armando los hooks con la clase Psicología del Hook… cerca de un minuto.'; }
+  const H = (!otra && hooks[pid]?.estado === 'listo') ? hooks[pid] : await pideHook();
+  if (!m.isConnected || id !== pid) return;
+  if (H.estado !== 'listo') { $('#estH', m).className = 'aviso mal'; $('#estH', m).textContent = 'No pude proponer el hook: ' + H.error; return; }
+  // las fotos del banco que trae cada propuesta se cargan aparte, solo para dibujar la muestra
+  const nombres = [...new Set(H.variantes.flatMap((v) => v.fotos || []))], llave = {};
+  await Promise.all(nombres.map(async (n, i) => { const im = await cargaImagen(urlB(n)); if (im) { M.med[900 + i] = { tipo: 'img', el: im, w: im.width, h: im.height, src: im.src }; llave[n] = 900 + i; } }));
+  if (!m.isConnected) return;
+  const cartas = [], G = $('.estilos', m);
+  const carta = (v, i, fotos) => {
+    const c = h(`<button class="estilo"><div class="phone"><canvas width="360" height="640"></canvas></div>
+      <h3>${fotos.length ? 'Con imágenes' : 'Solo texto'}${i === (H.recomendada || 0) ? ' <em>recomendado</em>' : ''}</h3><p>${esc(v.porque || '')}</p></button>`);
+    const pl = normalizar(structuredClone(M.plan));
+    pl.hook = { ...pl.hook, lineas: [...v.lineas, '', '', ''].slice(0, 3), estilo: 'editorial', x: 0, y: 0, fotos: fotos.map((n) => llave[n]) };
+    cartas.push([$('canvas', c), pl]);
+    c.onclick = async () => {
+      G.querySelectorAll('button').forEach((b) => (b.disabled = true)); $('#estH', m).textContent = 'Poniendo el hook en tu reel…';
+      for (const n of [...hk.fotos]) await fetch(`/api/medio/${pid}/${nn(n)}`, { method: 'DELETE' }); // las imagenes del hook anterior se van
+      hk.fotos = []; hk.lineas = [...v.lineas, '', '', ''].slice(0, 3); hk.estilo = 'editorial'; hk.x = hk.y = 0; H.puesta = i;
+      await recargarMedios();
+      for (const n of fotos) await ponEnHookIndice(n);
+      guardarPlan(); cierra(); M.v.currentTime = Math.min(1, (hk.seg || 3.6) / 2); pintar();
+    };
+    G.append(c);
+  };
+  if (fmt(M.plan.formato).medios) H.variantes.forEach((v, i) => { const f = (v.fotos || []).filter((n) => llave[n]).slice(0, 3); if (f.length >= 2) carta(v, i, f); }); // el hook con imagenes es del Maxing 101
+  H.variantes.forEach((v, i) => carta(v, i, []));
+  $('#estH', m).textContent = (!fmt(M.plan.formato).medios || H.variantes.some((v) => (v.fotos || []).length >= 2)) ? '' : 'No encontré imágenes que encajen: por eso solo hay propuestas de texto. Señala tus carpetas en Asistente de rodaje → Tus fotos y videos.';
+  $('#otros', m).hidden = false; $('#otros', m).onclick = () => popHooks(true);
+  // se dibuja cada propuesta sobre un cuadro del video
+  const real = M.plan, estaba = M.v.currentTime, t = Math.min(1, M.dur / 2);
+  M.v.pause(); exportando = true; M.exacto = true;
+  try {
+    await M.alistar(t);
+    for (const [c, pl] of cartas) { M.plan = pl; M.dibujar(t); c.getContext('2d').drawImage(M.c, 0, 0, c.width, c.height); }
+  } finally { M.plan = real; M.exacto = false; exportando = false; M.v.currentTime = estaba; }
+}
+function propuestasHook(d, hk) {
+  const b = h('<div class="propuestas"><button class="btn main" id="verH">✦ Ver hooks propuestos</button></div>');
+  $('#verH', b).onclick = () => popHooks(false);
+  $('h4', d).after(b);
+  // el hook solo sale los primeros segundos: al tocarlo, el video va ahi para que el cambio se vea
+  const verHook = () => { if (hk.seg > 0 && M.v.currentTime >= hk.seg - 0.1) { M.v.pause(); M.v.currentTime = Math.min(1, hk.seg / 2); } };
+  d.addEventListener('input', verHook); d.addEventListener('change', verHook);
+  d.addEventListener('click', (e) => { if (e.target.closest('.chip, #centra')) verHook(); });
+  // la primera vez que se llega con el hook vacio, las propuestas se abren solas
+  if (!hooks[id] && !M.montaje && M.pal.length && !hk.lineas.some((s) => s.trim()) && !document.querySelector('.modal')) { hooks[id] = { estado: 'pidiendo' }; setTimeout(() => popHooks(true), 50); }
+}
+
+// ---------- apoyos: el editor conoce las carpetas de la persona y propone ----------
+// No hay galeria que administrar: la persona señala sus carpetas una vez (Asistente de rodaje) y aqui solo ve propuestas.
+let rodajeVista = 'guia', indiceEst = null;
+const urlB = (n) => '/api/mini/' + n;
+const catDe = (e) => e.cat || 'sin clasificar';
+async function traeIndice() { indiceEst = await fetch('/api/indice').then((r) => r.json()).catch(() => null); }
+async function usaIndice(n, k) { // trae al reel un apoyo del indice (el programa lo convierte en ese momento)
+  const r = await fetch(`/api/usar/${id}/${nn(k)}?de=${n}`, { method: 'POST' }).catch(() => null);
+  if (!r?.ok) return false;
+  await recargarMedios(); return true;
+}
+async function ponDelBanco(e, pl, de, modo, seg) {
+  const k = libreN(pl), vid = e.tipo === 'clip';
+  if (k > 99 || !(await usaIndice(e.n, k))) return false;
+  pl.medios.push({ de, n: k, src: e.n, modo: modo || (vid ? 'completo' : 'fila'), seg: seg || (vid ? Math.min(4, M.med[k]?.dur || 3) : 3) });
+  return true;
+}
+async function ponEnHookIndice(n) {
+  const hk = M.plan.hook; if (hk.fotos.length >= 3) return false;
+  const k = libreN(M.plan); if (k > 99 || !(await usaIndice(n, k))) return false;
+  hk.fotos.push(k); return true;
+}
+async function buscaPinterest() { // una vez por reel: imagenes de Pinterest para lo que se dice en ESTE video
+  const r = await fetch('/api/pinterest/' + id, { method: 'POST' }).then((x) => x.json()).catch(() => ({}));
+  if (!r.ya) await listar();
+  return r;
+}
+async function eligeApoyos(est, pl) { // segun lo que la persona dice, el editor escoge entre sus fotos, sus clips y Pinterest
+  const pid = id; est.className = 'aviso'; est.textContent = 'Buscando imágenes en Pinterest para este video…';
+  await buscaPinterest(); if (id !== pid) return;
+  est.textContent = 'Leyendo lo que dices y eligiendo entre tus fotos, tus clips y Pinterest… cerca de un minuto.';
+  const r = await fetch('/api/apoyos/' + pid, { method: 'POST' }).then((x) => x.json()).catch(() => ({ error: 'sin conexión con el programa' }));
+  if (id !== pid) return;
+  if (!r.apoyos?.length) { est.className = 'aviso mal'; est.textContent = 'No pude elegir apoyos: ' + (r.error || 'nada encajó con este video.'); return; }
+  let k = 0; const antes = [...pl.medios];
+  for (const a of r.apoyos) {
+    const e = banco.find((x) => x.n === a.archivo); if (!e || !M.pal[a.de] || id !== pid) continue;
+    if (antes.some((x) => Math.abs(t0de(x.de) - t0de(a.de)) < 2)) continue; // ya hay algo en ese momento
+    est.textContent = `Poniendo el apoyo ${k + 1} de ${r.apoyos.length}…`;
+    if (await ponDelBanco(e, pl, a.de, a.modo, a.seg)) k++;
+  }
+  guardarPlan(); if (pl.medios[0]) M.v.currentTime = Math.max(0, t0de(Math.min(...pl.medios.map((x) => x.de))) - 0.3);
+  pintar();
+}
+function bancoApoyos(b, pl) { // en la Edicion no hay galeria: un boton y el editor propone
+  const c = h(`<div class="banco"><div class="row izq"><button class="btn main" id="auto" ${banco.length || true ? '' : 'disabled'}>✦ Elegir apoyos según lo que digo</button>
+    ${pl.medios.length ? '<button class="btn mini" id="otra">Quitar todos y proponer otra vez</button>' : ''}</div>
+    <span class="aviso" id="estB">El editor busca entre tus fotos, tus clips y Pinterest lo que encaja con tu guion, y lo pone en filas de 2 o 3 o a pantalla completa, de 3 a 6 segundos. Con ↻ cambias uno por otro parecido.</span></div>`);
+  const corre = async () => { c.querySelectorAll('button').forEach((x) => (x.disabled = true)); await eligeApoyos($('#estB', c), pl); c.querySelectorAll('button').forEach((x) => (x.disabled = false)); };
+  $('#auto', c).onclick = corre;
+  if ($('#otra', c)) $('#otra', c).onclick = async () => {
+    if (!confirm('Se quitan los apoyos que hay ahora y el editor propone otros.')) return;
+    for (const e of pl.medios) await fetch(`/api/medio/${id}/${nn(e.n)}`, { method: 'DELETE' });
+    pl.medios = []; guardarPlan(); await recargarMedios(); await corre();
+  };
+  b.append(c);
+}
+function popCambiar(e, pl) { // otras opciones parecidas para un apoyo que el editor puso
+  document.querySelector('.modal')?.remove();
+  const orig = banco.find((x) => x.n === e.src), tipo = orig?.tipo || (M.med[e.n]?.tipo === 'vid' ? 'clip' : 'foto');
+  const usados = new Set(pl.medios.map((x) => x.src));
+  const baraja = (L) => L.map((x) => [Math.random(), x]).sort((a, b) => a[0] - b[0]).map(([, x]) => x);
+  const mismos = baraja(banco.filter((x) => x.tipo === tipo && !usados.has(x.n) && orig && catDe(x) === catDe(orig)));
+  const otros = baraja(banco.filter((x) => x.tipo === tipo && !usados.has(x.n) && !mismos.includes(x)));
+  const L = [...mismos, ...otros].slice(0, 12);
+  const m = h(`<div class="modal" role="dialog" aria-modal="true" aria-label="Cambiar apoyo"><div class="modal-caja">
+    <header><div><h2>Cambiar este apoyo</h2><p>${orig ? `Parecidos a «${esc(catDe(orig))}» primero.` : 'Opciones de tus carpetas y de Pinterest.'} Clic en el que quieras.</p></div><button class="cierra" aria-label="Cerrar">✕</button></header>
+    <p class="aviso" id="estX">${L.length ? '' : 'No hay más opciones de ese tipo.'}</p><div class="banco-grid grande"></div></div></div>`);
+  const cierra = () => { m.remove(); document.removeEventListener('keydown', tecla); };
+  const tecla = (ev) => { if (ev.key === 'Escape') cierra(); };
+  for (const x of L) {
+    const t = h(`<button class="banco-item" title="${esc(x.desc || '')}"><img src="${urlB(x.n)}" loading="lazy" alt="">${x.tipo === 'clip' ? '<em>clip</em>' : ''}<small>${esc(x.desc || catDe(x))}</small></button>`);
+    t.onclick = async () => {
+      m.querySelectorAll('button').forEach((b) => (b.disabled = true)); $('#estX', m).textContent = 'Cambiándolo…';
+      if (await usaIndice(x.n, e.n)) { e.src = x.n; guardarPlan(); cierra(); M.v.currentTime = t0de(e.de) + 0.4; pintar(); } else $('#estX', m).textContent = 'No se pudo traer ese archivo.';
+    };
+    $('.banco-grid', m).append(t);
+  }
+  $('.cierra', m).onclick = cierra; m.onclick = (ev) => { if (ev.target === m) cierra(); };
+  document.addEventListener('keydown', tecla); document.body.append(m);
+}
+function vCarpetas() { // dentro de Asistente de rodaje: donde guarda la persona sus fotos y sus tomas
+  const E = indiceEst || { carpetas: [], fotos: 0, clips: 0, sinMirar: 0 };
+  const p = h(`<section class="step"><div class="say"><h2>Tus fotos y videos</h2>
+    <p>Dile al editor en qué carpetas guardas tus fotos y tus tomas. No copia ni mueve nada: las recorre, anota qué hay en cada archivo y después propone solo lo que encaja con cada video. Lo que busca en Pinterest para un reel también queda anotado.</p></div>
+    <div class="campo banco-pag"><h4>Carpetas</h4><div class="filas"></div>
+      <div class="row izq"><input type="text" id="ruta" placeholder="Pega aquí la ruta de una carpeta, por ejemplo D:\\Fotos\\2026" style="flex:1;min-width:260px"><button class="btn main" id="mas">Añadir carpeta</button></div>
+      <p class="aviso" id="estC">${E.fotos} fotos y ${E.clips} clips anotados${E.escaneando ? ' · revisando las carpetas…' : ''}${E.sinMirar ? ` · ${E.sinMirar} por mirar${E.mirando ? ' (en eso estoy, sin afán)' : ''}` : ''}${E.error ? ' · ' + esc(E.error) : ''}</p></div></section>`);
+  const guarda = async (L) => {
+    const j = await fetch('/api/indice', { method: 'POST', body: JSON.stringify({ carpetas: L }) }).then((r) => r.json()).catch(() => ({ error: 'sin conexión con el programa' }));
+    if (j.error) { $('#estC', p).className = 'aviso mal'; $('#estC', p).textContent = j.error; return; }
+    indiceEst = j; await listar(); pintar();
+  };
+  for (const c of E.carpetas) {
+    const f = h(`<div class="fila"><span style="flex:1;font:400 12px var(--mono);overflow-wrap:anywhere">${esc(c)}</span><button class="x" aria-label="Dejar de usar esta carpeta">✕</button></div>`);
+    $('.x', f).onclick = () => guarda(E.carpetas.filter((x) => x !== c));
+    $('.filas', p).append(f);
+  }
+  if (!E.carpetas.length) $('.filas', p).append(h('<p class="aviso">Todavía no has señalado ninguna carpeta.</p>'));
+  $('#mas', p).onclick = () => { const r = $('#ruta', p).value.trim(); if (r) guarda([...E.carpetas, r]); };
+  return p;
+}
+const vAsistente = () => { // guia de grabacion o las carpetas de la persona
+  const v = rodajeVista === 'carpetas' ? vCarpetas() : vRodaje();
+  const t = h(`<div class="chips" style="margin-bottom:16px"><button class="chip ${rodajeVista === 'guia' ? 'on' : ''}" data-v="guia">Guía de grabación</button><button class="chip ${rodajeVista === 'carpetas' ? 'on' : ''}" data-v="carpetas">Tus fotos y videos</button></div>`);
+  t.querySelectorAll('[data-v]').forEach((b) => (b.onclick = async () => { rodajeVista = b.dataset.v; if (rodajeVista === 'carpetas') await traeIndice(); pintar(); }));
+  v.prepend(t); return v;
+};
+
+// ---------- hook: fuentes, colores e imagenes detras ----------
+const libreN = (pl) => { let k = 1; while (pl.medios.some((x) => x.n === k) || (pl.hook.fotos || []).includes(k)) k++; return k; };
+async function ponEnHook(f) { // una imagen mas para la franja del hook (hasta 3)
+  const hk = M.plan.hook; if (hk.fotos.length >= 3) return false;
+  const k = libreN(M.plan); if (k > 99 || !(await subeMedio(k, f))) return false;
+  hk.fotos.push(k); return true;
+}
+function opcionesHook(d, hk) {
+  const todas = fuentesTodas(), ops = (cual, k) => `<option value="">La del estilo (${esc(fuenteHook({}, cual))})</option>` + todas.map((f) => `<option ${hk[k] === f ? 'selected' : ''}>${esc(f)}</option>`).join('');
+  const o = h(`<div class="hk-op">
+    <div class="dos"><label>Fuente de las líneas pequeñas<select data-f="fuente">${ops(1, 'fuente')}</select></label><label>Fuente de la línea grande<select data-f="fuente2">${ops(2, 'fuente2')}</select></label></div>
+    <div class="row izq"><label class="color">Color <input type="color" data-c="color" value="${esc(hk.color || '#ffffff')}"></label><label class="color">Color de la línea grande <input type="color" data-c="color2" value="${esc(hk.color2 || hk.color || '#ffffff')}"></label>
+      <label class="chk"><input type="checkbox" data-b="mayus" ${hk.mayus === false ? '' : 'checked'}> Mayúsculas</label><label class="chk"><input type="checkbox" data-b="sombra" ${hk.sombra === false ? '' : 'checked'}> Sombra</label>
+      <label class="btn mini">Subir una fuente<input type="file" accept=".ttf,.otf,.woff2" hidden id="fnt"></label></div>
+    <label>Espacio entre letras<input type="range" data-n="esp" min="-0.03" max="0.14" step="0.01" value="${hk.esp ?? 0.03}"></label>
+    <p class="aviso">La fuente grande y las mayúsculas se ven en el estilo Editorial. La fuente grande también se usa en las palabras resaltadas de los subtítulos.</p>
+    <label>Imágenes detrás del hook <span class="aviso">· hasta 3; tú quedas recortado encima y el texto va sobre ellas</span></label>
+    <div class="row izq" id="hkF"></div></div>`);
+  o.querySelectorAll('[data-f]').forEach((s) => (s.onchange = () => { if (s.value) hk[s.dataset.f] = s.value; else delete hk[s.dataset.f]; guardarPlan(); }));
+  o.querySelectorAll('[data-c]').forEach((s) => (s.oninput = () => { hk[s.dataset.c] = s.value; guardarPlan(); }));
+  o.querySelectorAll('[data-n]').forEach((s) => (s.oninput = () => { hk[s.dataset.n] = Number(s.value); guardarPlan(); }));
+  o.querySelectorAll('[data-b]').forEach((s) => (s.onchange = () => { hk[s.dataset.b] = s.checked; guardarPlan(); }));
+  $('#fnt', o).onchange = async (ev) => {
+    const f = ev.target.files[0]; if (!f) return;
+    const r = await fetch('/api/fuentes/' + encodeURIComponent(f.name.replace(/[/\\:*?"<>|#%&]/g, '_')), { method: 'PUT', body: f }).catch(() => null);
+    if (!r?.ok) return alert('No se pudo guardar: tiene que ser un archivo .ttf, .otf o .woff2.');
+    await cargaFuentes(); pintar();
+  };
+  const F = $('#hkF', o);
+  for (const n of hk.fotos) {
+    const m = M.med[n], t = h(`<span class="hk-foto" ${m?.src ? `style="background-image:url('${m.src}')"` : ''}><i title="Quitar">✕</i></span>`);
+    $('i', t).onclick = async () => { hk.fotos.splice(hk.fotos.indexOf(n), 1); guardarPlan(); await fetch(`/api/medio/${id}/${nn(n)}`, { method: 'DELETE' }); await recargarMedios(); pintar(); };
+    F.append(t);
+  }
+  if (hk.fotos.length < 3) {
+    const mas = h('<label class="btn mini">Añadir imagen<input type="file" accept="image/*" multiple hidden></label>');
+    $('input', mas).onchange = async (ev) => { for (const f of [...ev.target.files].slice(0, 3 - hk.fotos.length)) await ponEnHook(f); guardarPlan(); pintar(); };
+    F.append(mas, h('<span class="aviso">o deja que el editor las proponga con «Ver hooks propuestos».</span>'));
+  }
+  d.append(o);
+}
+
+// ---------- subtitulos y zoom ----------
+function zoomsAuto(pl, k) { // un acercamiento al empezar una frase, cada tanto, para dar ritmo sin marear
+  const P = M.pal, fin = (w) => /[.?!…]$/.test(w.w), Z = []; let libre = 4;
+  for (let i = 1; i < P.length; i++) {
+    if (!fin(P[i - 1]) || P[i].t0 < libre || P[i].t0 > M.dur - 3) continue;
+    let j = i; while (j < P.length - 1 && !fin(P[j]) && P[j].t1 - P[i].t0 < 4.5) j++;
+    const seg = Math.round(cl(P[j].t1 - P[i].t0, 2, 4.5) * 10) / 10;
+    Z.push({ de: i, seg, k }); libre = P[i].t0 + seg + 6;
+  }
+  pl.zooms = Z;
+}
+function campoRitmo(p) {
+  const pl = M.plan, cfg = M.cfg, guardaCfg = () => guardar('cfg', cfg);
+  const d = h(`<div class="campo"><h4>Subtítulos y zoom</h4>
+    <label>Letras de los subtítulos</label>
+    <div class="chips izq">${[['min', 'minúsculas'], ['may', 'MAYÚSCULAS'], ['frase', 'Como lo dije']].map(([k, n]) => `<button class="chip ${(cfg.subCaja || 'min') === k ? 'on' : ''}" data-caja="${k}">${n}</button>`).join('')}</div>
+    <label>Estilo de los subtítulos</label>
+    <div class="chips izq"><button class="chip ${cfg.subRes === false ? 'on' : ''}" data-res="0">Básicos</button><button class="chip ${cfg.subRes === false ? '' : 'on'}" data-res="1">Básicos + palabra resaltada aparte</button></div>
+    <label>Palabras resaltadas <span class="aviso">· ${pl.resaltes.length} puestas</span></label>
+    <p class="aviso">La palabra resaltada no va dentro de la frase: sale en su propia línea, debajo, en color y con la fuente grande del hook, y entra subiendo con un fundido. Doble clic en una palabra de la línea de tiempo para resaltarla o quitarla.</p>
+    <div class="row izq"><button class="btn mini main" id="resAuto">✦ Resaltar palabras clave</button><button class="btn mini" id="res">Resaltar la que suena</button>
+      <label class="color">Color <input type="color" id="resC" value="${esc(cfg.resColor || '#FFD84D')}"></label><button class="btn mini" id="resNo" ${pl.resaltes.length ? '' : 'disabled'}>Quitar todas</button><span class="aviso" id="estR"></span></div>
+    <label>Zoom <span class="aviso">· acercamiento suave y centrado en tu cara · ${pl.zooms.length} puestos</span></label>
+    <div class="row izq"><button class="btn mini main" id="zAuto">✦ Zooms automáticos</button><button class="btn mini" id="zMas">Añadir zoom aquí</button>
+      <select id="zK" aria-label="Cuánto se acerca"><option value="1.15">15 %</option><option value="1.2">20 %</option></select><button class="btn mini" id="zNo" ${pl.zooms.length ? '' : 'disabled'}>Quitar todos</button></div></div>`);
+  d.querySelectorAll('[data-caja]').forEach((b) => (b.onclick = () => { cfg.subCaja = b.dataset.caja; guardaCfg(); d.querySelectorAll('[data-caja]').forEach((o) => o.classList.toggle('on', o === b)); }));
+  d.querySelectorAll('[data-res]').forEach((b) => (b.onclick = () => { cfg.subRes = b.dataset.res === '1'; guardaCfg(); d.querySelectorAll('[data-res]').forEach((o) => o.classList.toggle('on', o === b)); if (cfg.subRes && pl.resaltes[0] != null) { M.v.currentTime = Math.max(0, t0de(Math.min(...pl.resaltes)) - 0.4); M.v.play(); } }));
+  $('#resC', d).oninput = (e) => { cfg.resColor = e.target.value; guardaCfg(); };
+  $('#res', d).onclick = () => { const i = M.wi, k = pl.resaltes.indexOf(i); if (k >= 0) pl.resaltes.splice(k, 1); else pl.resaltes.push(i); guardarPlan(); pintar(); };
+  $('#resNo', d).onclick = () => { pl.resaltes = []; guardarPlan(); pintar(); };
+  $('#resAuto', d).onclick = async () => {
+    const pid = id; d.querySelectorAll('button').forEach((b) => (b.disabled = true)); $('#estR', d).textContent = 'Leyendo lo que dices… cerca de medio minuto.';
+    const r = await fetch('/api/resaltes/' + pid, { method: 'POST' }).then((x) => x.json()).catch(() => ({ error: 'sin conexión con el programa' }));
+    if (id !== pid) return;
+    if (r.resaltes?.length) { pl.resaltes = r.resaltes.filter((i) => M.pal[i]); guardarPlan(); if (pl.resaltes.length) { M.v.currentTime = Math.max(0, t0de(pl.resaltes[0]) - 0.4); M.v.play(); } pintar(); } else { d.querySelectorAll('button').forEach((b) => (b.disabled = false)); $('#estR', d).className = 'aviso mal'; $('#estR', d).textContent = 'No pude: ' + (r.error || 'no llegó nada'); }
+  };
+  const zk = () => Number($('#zK', d).value);
+  $('#zMas', d).onclick = () => { M.v.pause(); pl.zooms.push({ de: M.wi, seg: 3, k: zk() }); guardarPlan(); pintar(); };
+  $('#zAuto', d).onclick = () => { zoomsAuto(pl, zk()); guardarPlan(); if (pl.zooms[0]) { M.v.currentTime = Math.max(0, t0de(pl.zooms[0].de) - 0.4); M.v.play(); } pintar(); }; // se va al primero para que se vea
+  $('#zNo', d).onclick = () => { pl.zooms = []; guardarPlan(); pintar(); };
+  p.append(d);
+}
+
+// ---------- cada formato tiene su edicion: el editor la hace solo y la persona corrige ----------
+// Talking Head Raw: hook de texto, subtitulos y zooms suaves.  Maxing 101: ademas, hook con imagenes, filas de fotos y B-roll.
+// Storytelling Maxing: titulo fijo y una imagen que cambia con cada idea.
+async function editarSolo(est) {
+  const pid = id, pl = M.plan, f = fmt(pl.formato), hk = pl.hook, sigue = () => id === pid;
+  const di = (s) => { if (est) est.textContent = s; };
+  if (f.medios || f.apoyos) { di('Buscando imágenes en Pinterest para este video…'); await buscaPinterest(); if (!sigue()) return; }
+  if (f.hook) {
+    di('Armando el hook con la clase Psicología del Hook…');
+    const H = hooks[pid]?.estado === 'listo' ? hooks[pid] : await pideHook(); if (!sigue()) return;
+    if (H.estado === 'listo') {
+      const v = H.variantes[H.recomendada || 0];
+      for (const n of [...hk.fotos]) await fetch(`/api/medio/${pid}/${nn(n)}`, { method: 'DELETE' });
+      hk.fotos = []; hk.lineas = [...v.lineas, '', '', ''].slice(0, 3); hk.estilo = 'editorial'; hk.x = hk.y = 0; H.puesta = H.recomendada || 0;
+      await recargarMedios();
+      if (f.medios) for (const n of (v.fotos || []).slice(0, 3)) await ponEnHookIndice(n);
+    }
+  }
+  if (f.medios && !pl.medios.length) { await eligeApoyos(est || document.createElement('span'), pl); if (!sigue()) return; }
+  if (f.apoyos) { // una imagen por idea, debajo del titulo
+    di('Eligiendo una imagen para cada idea…');
+    const r = await fetch('/api/historia/' + pid, { method: 'POST' }).then((x) => x.json()).catch(() => ({})); if (!sigue()) return;
+    if (r.imagenes?.length) {
+      for (const a of pl.apoyos) await fetch(`/api/img/${pid}/${nn(a.img)}`, { method: 'DELETE' });
+      pl.apoyos = []; if (r.titulo) pl.titulo = r.titulo;
+      let n = 1;
+      for (const a of r.imagenes) {
+        di(`Poniendo la imagen ${n} de ${r.imagenes.length}…`);
+        const x = await fetch(`/api/usar/${pid}/${nn(n)}?de=${a.archivo}&en=img`, { method: 'POST' }).catch(() => null);
+        if (x?.ok) { pl.apoyos.push({ de: a.de, img: n, src: a.archivo }); n++; }
+      }
+      await M.cargarImgs((await (await fetch('/api/proyecto/' + pid)).json()).imgs);
+    } else if (r.error) di('No pude elegir las imágenes: ' + r.error);
+  }
+  zoomsAuto(pl, 1.15);
+  di('Resaltando las palabras clave…');
+  const r = await fetch('/api/resaltes/' + pid, { method: 'POST' }).then((x) => x.json()).catch(() => ({})); if (!sigue()) return;
+  if (r.resaltes?.length) pl.resaltes = r.resaltes.filter((i) => M.pal[i]);
+  clearTimeout(pendiente); await guardar('plan', pl);
+  M.v.currentTime = 0; pintar();
+}
+window.editarSolo = editarSolo;
+
 // ---------- 6. Tu reel ----------
 // render determinista: deja cada cuadro exacto, lo dibuja, lo codifica aqui (WebCodecs) y lo manda por lotes al programa
 async function renderizar(nombre, avance = () => {}) {
   const fps = 30, n = Math.floor(M.dur * fps), base = `/api/render/${id}/${nombre}/`;
   clearTimeout(pendiente); await guardar('plan', M.plan);
-  exportando = true; M.exacto = true; M.v.pause(); M.sonar();
+  exportando = true; candado(); M.exacto = true; M.v.pause(); M.sonar();
   try {
     let r = await fetch(base + 'inicio', { method: 'POST', body: JSON.stringify({ fps, dur: n / fps }) }); if (!r.ok) throw new Error('no se pudo iniciar');
     let cola = [], lote = 0, errEnc = null;
@@ -658,7 +1082,7 @@ async function renderizar(nombre, avance = () => {}) {
     await enc.flush(); await enviar(); enc.close();
     r = await fetch(base + 'fin', { method: 'POST' }); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'ffmpeg');
     return j.url;
-  } finally { exportando = false; M.exacto = false; }
+  } finally { exportando = false; M.exacto = false; candado(); }
 }
 window.renderizar = renderizar;
 async function revisar(nombre) { // revision del MP4 que salio + que el hook no quede debajo de los botones de Instagram
@@ -704,7 +1128,9 @@ function vReel() {
 
 // ---------- ventana ----------
 const VISTAS = [vBienvenida, vFormato, vVideo, vPalabras, vEdicion, vReel];
-function ir(i) { paso = Math.max(0, Math.min(PASOS.length - 1, i)); vistos.add(paso); pintar(); }
+// mientras se corta o se exporta no se cambia de paso: la pantalla quedaria vacia y parece que se borro todo
+function candado() { const s = ocupado(); document.querySelectorAll('#tabs .tab, .modos button').forEach((b) => (b.disabled = s)); $('#prev').disabled = s || paso === 0; $('#next').disabled = s; }
+function ir(i) { if (ocupado()) return; paso = Math.max(0, Math.min(PASOS.length - 1, i)); vistos.add(paso); pintar(); }
 function pintar() {
   const y = window.scrollY, ed = modo === 'editor';
   document.querySelectorAll('.modos button').forEach((b) => b.classList.toggle('on', b.dataset.m === modo));
@@ -720,20 +1146,22 @@ function pintar() {
   $('#prev').disabled = paso === 0;
   $('#next').textContent = paso === PASOS.length - 1 ? 'Volver al inicio' : 'Siguiente';
   $('#reelAct').textContent = id ? `${id} · ${fmt(M.plan.formato).nombre}` : '';
-  $('#paso').replaceChildren(ed ? VISTAS[paso]() : vRodaje());
+  $('#paso').replaceChildren(ed ? VISTAS[paso]() : vAsistente());
+  candado();
   window.scrollTo(0, y);
 }
-document.querySelectorAll('.modos button').forEach((b) => (b.onclick = () => { modo = b.dataset.m; if (M.listo) M.v.pause(); pintar(); }));
+window.addEventListener('beforeunload', (e) => { if (ocupado()) { e.preventDefault(); e.returnValue = ''; } });
+document.querySelectorAll('.modos button').forEach((b) => (b.onclick = () => { if (ocupado()) return; modo = b.dataset.m; if (M.listo) M.v.pause(); pintar(); }));
 $('#prev').onclick = () => ir(paso - 1);
 $('#next').onclick = () => ir(paso === PASOS.length - 1 ? 0 : paso + 1);
 document.addEventListener('keydown', (e) => {
-  if (e.target.matches('input, textarea, select') || exportando || modo !== 'editor') return;
+  if (e.target.matches('input, textarea, select') || ocupado() || modo !== 'editor') return;
   if (e.key === 'ArrowRight') ir(paso + 1);
   if (e.key === 'ArrowLeft') ir(paso - 1);
   if (e.key === ' ' && M.listo && lienzo.isConnected) { e.preventDefault(); M.v.paused ? M.v.play() : M.v.pause(); }
 });
 
-await listar();
+await listar(); await cargaFuentes();
 const inicial = new URLSearchParams(location.search).get('p');
 if (inicial) { try { await abrir(inicial); paso = 4; vistos.add(4); } catch { history.replaceState(null, '', location.pathname); } }
 pintar(); bucle();

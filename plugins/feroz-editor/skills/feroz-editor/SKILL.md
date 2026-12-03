@@ -1,6 +1,6 @@
 ---
 name: feroz-editor
-description: Abre Feroz Editor, el editor de reels de Feroz Content Lab, en el navegador de la persona (asistente de rodaje, formatos Talking Head, 101 y B-roll con frase, corte automático, línea de tiempo y exportación a MP4). Úsala cuando escriban /feroz-editor, "abre el editor", "quiero editar un reel", "edita mi video" o "abre Feroz".
+description: Abre Feroz Editor, el editor de reels de Feroz Content Lab, en el navegador de la persona (asistente de rodaje, formatos Talking Head Raw, Maxing 101 y Storytelling Maxing, corte automático, edición automática por formato, línea de tiempo y exportación a MP4). Úsala cuando escriban /feroz-editor, "abre el editor", "quiero editar un reel", "edita mi video" o "abre Feroz".
 ---
 
 # Abrir Feroz Editor
@@ -25,4 +25,15 @@ Habla en español, simple.
 - No borres nada de `~/FerozEditor` sin que lo pida.
 
 ## Lo que el editor todavía no hace
-Dilo si lo piden, sin inventar: no busca imágenes ni B-roll por su cuenta (los sube la persona), no entrega proyecto de CapCut, y la prueba de encuadre antes de grabar, el banco de B-roll y los carruseles aún no están.
+Dilo si lo piden, sin inventar: no entrega proyecto de CapCut, y la prueba de encuadre antes de grabar y los carruseles aún no están.
+
+## Formatos
+- **Talking Head Raw:** hook de texto, subtítulos y zooms suaves; sin imágenes.
+- **Maxing 101:** hook con imágenes, filas de 2 o 3 fotos sobre la cabeza, B-roll a pantalla completa, zooms y palabras resaltadas.
+- **Storytelling Maxing:** título fijo y una imagen que cambia con cada idea. Pide grabar con la cabeza baja en el cuadro.
+
+## Lo que hace solo
+- En Edición, el botón **«Que el editor lo edite solo»** arma el reel según el formato (usa el comando `claude` de la persona). Después la persona corrige.
+- **Apoyos:** no hay banco que llenar. La persona señala sus carpetas una vez en Asistente de rodaje → «Tus fotos y videos»; el editor anota qué hay en cada archivo sin copiarlo (queda en `~/FerozEditor/indice`) y busca en Pinterest lo que cada video necesita. Las imágenes de Pinterest son de terceros: recuérdale revisar que pueda usarlas.
+- Al llegar a Edición con el hook vacío se abre un pop-up con hooks propuestos con la clase Psicología del Hook, dibujados sobre su video. Si falla, usa la skill `feroz-hook`.
+- En la línea de tiempo hay una pista de audio: los silencios salen en amarillo y se cortan con un clic o arrastrando sobre la onda.

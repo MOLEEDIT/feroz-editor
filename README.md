@@ -28,13 +28,21 @@ Si prefieres bajarlo como ZIP, sigue [INSTALAR.md](INSTALAR.md).
 ## Qué trae
 
 - **Asistente de rodaje:** cómo grabar cada formato.
-- **Formatos:** Talking Head (básico, con apoyos, con lista), 101 y B-roll con frase.
-- **Corte automático** de pausas, muletillas y tomas repetidas; se corrige palabra por palabra.
-- **Hook de texto** con cuatro estilos; el editor recomienda el que mejor se lee sobre tu fondo.
-- **Línea de tiempo** para mover textos, imágenes y B-roll, pegados a tus palabras.
+- **Tres formatos**, cada uno con su edición:
+  - **Talking Head Raw:** hook de texto, subtítulos y zooms suaves. Sin imágenes.
+  - **Maxing 101:** hook con imágenes, filas de 2 o 3 fotos sobre la cabeza, B-roll a pantalla completa, zooms y palabras resaltadas.
+  - **Storytelling Maxing:** título fijo y una imagen que cambia con cada idea.
+- **«Que el editor lo edite solo»:** un botón arma el reel según el formato; después corriges lo que quieras.
+- **Corte automático** de pausas, muletillas y tomas repetidas; se corrige palabra por palabra o marcando silencios sobre la onda del audio.
+- **Hook** propuesto con la clase Psicología del Hook: un pop-up muestra las variantes ya dibujadas sobre tu video (con y sin imágenes). Fuentes, colores y espaciado a elección; puedes subir tus propias fuentes.
+- **Apoyos sin banco que administrar:** señalas tus carpetas una vez (Asistente de rodaje → Tus fotos y videos). El editor anota qué hay en cada archivo sin copiarlo, busca en Pinterest lo que cada video necesita y propone.
+- **Subtítulos** en minúsculas, mayúsculas o como lo dijiste, con la palabra clave resaltada aparte, en su propia línea.
+- **Línea de tiempo** para mover textos, imágenes, B-roll y zooms pegados a tus palabras.
 - **Canción** bajita con la voz nivelada y **revisión final** del MP4.
 
-Todavía no: buscar imágenes o B-roll por su cuenta, proyecto de CapCut, prueba de encuadre antes de grabar, banco de B-roll, carruseles.
+El hook, la elección de apoyos y las palabras clave usan tu propio Claude (el comando `claude` de Claude Code). Las imágenes que el editor baja de Pinterest son de terceros: revisa que puedas usarlas antes de publicar.
+
+Todavía no: proyecto de CapCut, prueba de encuadre antes de grabar, carruseles.
 
 ## Para desarrollar
 

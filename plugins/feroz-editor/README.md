@@ -28,9 +28,11 @@ Funciona en **Mac** y en **Windows**, dentro de Claude Code (app de escritorio, 
 
 ## Qué trae el editor
 - **Asistente de rodaje:** cómo grabar cada formato.
-- **Formatos:** Talking Head (básico, con apoyos, con lista), 101 y B-roll con frase.
+- **Tres formatos:** Talking Head Raw (hook, subtítulos y zooms), Maxing 101 (además, imágenes en filas y B-roll) y Storytelling Maxing (título fijo y una imagen por idea). Un botón edita el reel solo según el formato.
 - **Corte automático** de pausas, muletillas y tomas repetidas, que puedes corregir palabra por palabra.
-- **Línea de tiempo** para mover textos, imágenes y B-roll.
+- **Línea de tiempo** con la onda del audio: mueves textos, imágenes y B-roll, y cortas silencios marcándolos.
+- **Hook automático** con la clase Psicología del Hook: tres propuestas y la recomendada puesta.
+- **Apoyos sin banco que administrar:** señalas tus carpetas una vez (Asistente de rodaje → Tus fotos y videos); el editor anota qué hay sin copiar nada, busca en Pinterest lo que cada video necesita y propone.
 - **Canción** bajita con la voz nivelada, y **revisión final** del MP4.
 
 Tus videos se quedan en tu computador, en la carpeta `FerozEditor/proyectos`.

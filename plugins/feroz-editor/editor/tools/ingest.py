@@ -259,7 +259,7 @@ def marcar(pal, sil, pausa):
     return sorted(pal + extra, key=lambda p: p["t0"])
 
 
-def tramos_de(corte):
+def tramos_de(corte, fino=True):
     """Tramos del video crudo que se conservan, segun corte.json."""
     E, sil = corte["palabras"], corte["silencios"]
     aire, pausa, dur = corte["aire"], corte["pausa"], corte["dur"]
@@ -293,6 +293,33 @@ def tramos_de(corte):
         tramos.append([ini, fin])
         ini = sig
     tramos.append([ini, min(dur, E[K[-1]]["t1"] + 0.25)])
+    def quitar(a, b):  # saca [a, b] de los tramos
+        res = []
+        for x, y in tramos:
+            if b <= x or a >= y:
+                res.append([x, y])
+                continue
+            if a - x > 0.02:
+                res.append([x, a])
+            if y - b > 0.02:
+                res.append([b, y])
+        return res
+    # silencios que el paso anterior no ve: los que Whisper dejo "dentro" de una palabra o antes de la primera de un tramo
+    junta = []
+    for s0, s1 in sorted(sil):
+        if junta and s0 - junta[-1][1] <= 0.03:
+            junta[-1][1] = max(junta[-1][1], s1)
+        else:
+            junta.append([s0, s1])
+    if fino and pausa > 0:
+        for s0, s1 in junta:
+            if s1 - s0 - 2 * aire >= 0.05:
+                tramos = quitar(s0 + aire, s1 - aire)
+    for a, b in corte.get("fuera") or []:  # lo que la persona corto a mano en la linea de tiempo
+        tramos = quitar(a, b)
+    if fino:
+        largos = [t for t in tramos if t[1] - t[0] >= 0.2]  # un tramo de un par de cuadros solo hace parpadear
+        tramos = largos or tramos[:1]
     f = lambda t: round(round(t * 30) / 30, 4)  # a cuadros enteros
     return [[f(a), f(b)] for a, b in tramos if f(b) > f(a)]
 
@@ -354,7 +381,7 @@ def remapear_plan(d, viejas, nuevas):
         e["a"] = s["de"] - 1 if s else len(nuevas) - 1
     if "escenas" in plan:
         plan["escenas"] = esc
-    for clave in ("lista", "apoyos"):  # formatos Feroz: cada punto o imagen empieza en una palabra
+    for clave in ("lista", "apoyos", "medios"):  # formatos Feroz: cada punto o imagen empieza en una palabra
         for e in plan.get(clave) or []:
             e["de"] = sig(e["de"])
     escribir(f, plan)
@@ -379,10 +406,13 @@ def aplicar_corte(d):
         a, b = tramos[k]
         return round(inicio[k] + min(max(x, a), b) - a, 3)
     palabras = []
+    fuera = corte.get("fuera") or []
     for c, p in enumerate(corte["palabras"]):
         if p["q"] or p.get("s"):
             continue
         m = (p["t0"] + p["t1"]) / 2
+        if any(a <= m <= b for a, b in fuera):
+            continue  # la palabra quedo dentro de un corte a mano
         k = min(range(len(tramos)), key=lambda i: 0 if tramos[i][0] <= m <= tramos[i][1] else min(abs(m - tramos[i][0]), abs(m - tramos[i][1])))
         t0 = mover(p["t0"], k)
         palabras.append({"t0": t0, "t1": max(mover(p["t1"], k), round(t0 + 0.05, 3)), "w": p["w"], "c": c})
@@ -391,7 +421,7 @@ def aplicar_corte(d):
     escribir(fw, {"palabras": palabras})
     remapear_plan(d, viejas, palabras)
     meta = leer(os.path.join(d, "meta.json"), {})
-    meta.update({"dur": round(t, 3), "frames": round(t * 30), "fps": 30, "crudo": corte["dur"], "tramos": len(tramos)})
+    meta.update({"dur": round(t, 3), "frames": round(t * 30), "fps": 30, "crudo": corte["dur"], "tramos": len(tramos), "mapa": tramos})
     escribir(os.path.join(d, "meta.json"), meta)
     quitadas = {}
     for p in corte["palabras"]:
@@ -413,6 +443,20 @@ def cmd_recortar(a):
         escribir(f, corte)
         print(" ".join(f"[{p['w']}]" if p["q"] else p["w"] for p in corte["palabras"]))
     aplicar_corte(d)
+
+
+def cmd_mapa(a):
+    """Reels cortados con una version anterior: guarda en meta.json que tramos del crudo quedaron."""
+    d = os.path.join(DATOS, "proyectos", a.id)
+    corte, meta = leer(os.path.join(d, "corte.json")), leer(os.path.join(d, "meta.json"), {})
+    if not corte or not meta.get("dur"):
+        return
+    for fino in (True, False):  # el corte de antes no quitaba los silencios escondidos
+        tr = tramos_de(corte, fino)
+        if abs(sum(b - x for x, b in tr) - meta["dur"]) < 0.15:
+            meta["mapa"] = tr
+            escribir(os.path.join(d, "meta.json"), meta)
+            return
 
 
 def cmd_build(a):
@@ -485,5 +529,6 @@ if __name__ == "__main__":
     r = sp.add_parser("recortar")
     r.add_argument("id")
     r.add_argument("--auto", action="store_true", help="vuelve a la propuesta automatica de corte")
+    sp.add_parser("mapa").add_argument("id")
     a = p.parse_args()
-    {"scan": cmd_scan, "build": cmd_build, "recortar": cmd_recortar}[a.cmd](a)
+    {"scan": cmd_scan, "build": cmd_build, "recortar": cmd_recortar, "mapa": cmd_mapa}[a.cmd](a)
