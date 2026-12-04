@@ -25,19 +25,53 @@ const FUENTES = path.join(DATOS, 'fuentes');
 const FUENTE = /^[^/\\:*?"<>|#%&]{1,120}\.(ttf|otf|woff2)$/i;
 const APOYO = /^[^/\\:*?"<>|#%&]{1,120}\.(jpe?g|png|webp|mp4|mov)$/i;
 const CONOCE = [path.join(RAIZ, '..', 'conocimiento'), path.join(RAIZ, 'plugin', 'conocimiento')]; // el criterio de FCL: dentro del plugin o en la carpeta de desarrollo
-// el Claude de la persona, para proponer el hook
-const CLAUDE = (() => { const f = [process.env.FEROZ_CLAUDE, path.join(os.homedir(), '.local', 'bin', 'claude.exe'), path.join(os.homedir(), '.local', 'bin', 'claude'), path.join(os.homedir(), '.claude', 'local', 'claude')].find((x) => x && fs.existsSync(x)); return f ? { cmd: f, shell: false } : { cmd: 'claude', shell: process.platform === 'win32' }; })();
+const ENTORNO = process.env;
+// El Claude de la persona: el editor lo usa para proponer el hook, elegir apoyos y describir sus fotos.
+// Se busca donde lo deja cada forma de instalarlo (la sesion que abrio el editor, la terminal, la app de escritorio, npm) y se recuerda en claude.txt.
+const F_CLAUDE = path.join(DATOS, 'claude.txt');
+function buscaClaude() {
+  const casa = os.homedir(), win = process.platform === 'win32', E = ENTORNO;
+  const guardado = (() => { try { return fs.readFileSync(F_CLAUDE, 'utf8').trim(); } catch { return ''; } })();
+  const fijos = [E.FEROZ_CLAUDE, E.CLAUDE_CODE_EXECPATH, guardado, path.join(casa, '.local', 'bin', win ? 'claude.exe' : 'claude'), path.join(casa, '.claude', 'local', 'claude'),
+    '/opt/homebrew/bin/claude', '/usr/local/bin/claude', path.join(casa, '.npm-global', 'bin', 'claude'), path.join(casa, '.bun', 'bin', 'claude')];
+  let f = fijos.find((x) => x && fs.existsSync(x));
+  if (!f && !win) { // lo que la terminal de la persona encuentra al escribir "claude"
+    try { const r = spawnSync(E.SHELL || '/bin/zsh', ['-lic', 'command -v claude'], { encoding: 'utf8', timeout: 8000 }); f = (r.stdout || '').split(/\r?\n/).map((s) => s.trim()).filter((s) => s.startsWith('/') && fs.existsSync(s)).pop(); } catch { /* sin terminal */ }
+  }
+  if (!f) { // el que trae la app de escritorio, dentro de sus datos
+    const raices = win ? [path.join(E.LOCALAPPDATA || '', 'Claude-Data'), path.join(E.APPDATA || '', 'Claude')]
+      : [path.join(casa, 'Library', 'Application Support', 'Claude-Data'), path.join(casa, 'Library', 'Application Support', 'Claude'), path.join(casa, '.config', 'Claude')];
+    const hallados = [], baja = (d, n) => {
+      if (n > 6) return; let L = []; try { L = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+      for (const e of L) { const p = path.join(d, e.name); if (e.isDirectory()) { if (!/cache|storage|indexeddb|logs|blob/i.test(e.name)) baja(p, n + 1); } else if (/^claude(\.exe)?$/i.test(e.name) && /claude-code/i.test(p)) hallados.push(p); }
+    };
+    raices.forEach((r) => baja(r, 0));
+    f = hallados.map((p) => [fs.statSync(p).mtimeMs, p]).sort((a, b) => b[0] - a[0])[0]?.[1];
+  }
+  if (f) { if (f !== guardado) { try { fs.mkdirSync(DATOS, { recursive: true }); fs.writeFileSync(F_CLAUDE, f); } catch { /* carpeta de solo lectura */ } } return { cmd: f, shell: false, hay: true }; }
+  const npm = win ? path.join(E.APPDATA || '', 'npm', 'claude.cmd') : '';
+  if (npm && fs.existsSync(npm)) return { cmd: `"${npm}"`, shell: true, hay: true };
+  return { cmd: 'claude', shell: win, hay: false };
+}
+let CLAUDE = buscaClaude();
 const ENTORNO_CLAUDE = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^CLAUDE_?CODE/.test(k)));
-// le pregunta algo al Claude de la persona (sin pantalla) y devuelve lo que contesto
+const FALTA = {
+  no: 'el editor no encuentra tu Claude. En Claude Code escribe /feroz-editor-instalar y lo dejo conectado (es una sola vez).',
+  sesion: 'tu Claude todavía no tiene la sesión iniciada para el editor. En Claude Code escribe /feroz-editor-instalar y te guío para iniciarla (es una sola vez).',
+};
+const sinClaude = (r) => r.cod === 127 || /not recognized|not found|ENOENT|no se reconoce/i.test(r.err);
+const sinSesion = (r) => /not logged in|please run \/login|invalid api key|authentication_error|token has expired|unauthorized/i.test((r.sal || '').slice(0, 600) + (r.err || '').slice(0, 600));
+// le pregunta algo al Claude de la persona (sin pantalla) y devuelve lo que contesto; si no se pudo, r.falta dice por que
 const preguntar = (pedido, extra = []) => new Promise((ok) => {
+  if (!CLAUDE.hay || (!CLAUDE.shell && !fs.existsSync(CLAUDE.cmd))) CLAUDE = buscaClaude(); // pudo instalarse o actualizarse mientras tanto
+  const fin = (r) => { if (sinClaude(r)) r.falta = FALTA.no; else if (r.cod !== 0 && sinSesion(r)) r.falta = FALTA.sesion; ok(r); };
   const p = spawn(CLAUDE.cmd, ['-p', ...extra], { cwd: os.tmpdir(), env: ENTORNO_CLAUDE, shell: CLAUDE.shell, windowsHide: true });
   let sal = '', err = ''; const t = setTimeout(() => p.kill(), 240000);
   p.stdout.on('data', (c) => (sal += c)); p.stderr.on('data', (c) => (err += c));
-  p.on('error', (e) => { clearTimeout(t); ok({ cod: 127, sal, err: String(e) }); });
-  p.on('close', (cod) => { clearTimeout(t); ok({ cod, sal, err }); });
+  p.on('error', (e) => { clearTimeout(t); fin({ cod: 127, sal, err: String(e) }); });
+  p.on('close', (cod) => { clearTimeout(t); fin({ cod, sal, err }); });
   p.stdin.on('error', () => {}); p.stdin.end(pedido);
 });
-const sinClaude = (r) => r.cod === 127 || /not recognized|not found|ENOENT|no se reconoce/i.test(r.err);
 // ---------- indice de apoyos ----------
 // El editor no copia las fotos ni los clips de la persona: recorre las carpetas que ella señala y guarda, de cada archivo,
 // donde esta, una miniatura y una descripcion corta. Solo se convierte lo que termina dentro de un reel.
@@ -103,7 +137,7 @@ Para cada una da:
 - "desc": qué se ve y dónde, máximo 12 palabras, en español.
 Responde SOLO con JSON válido, sin texto antes ni después: [{"i":0,"cat":"","desc":""}]`;
         const r = await preguntar(pedido, ['--allowedTools', 'Read', '--add-dir', path.join(INDICE, 'mini')]);
-        if (sinClaude(r)) { EST.error = 'no encuentro el comando «claude»'; break; }
+        if (r.falta) { EST.error = r.falta; break; }
         try { for (const x of JSON.parse(r.sal.slice(r.sal.indexOf('['), r.sal.lastIndexOf(']') + 1))) { const n = ok[x.i]?.[0]?.[0]; if (n && x.cat) { I[n].cat = String(x.cat).trim().toLowerCase().slice(0, 40); I[n].desc = String(x.desc || '').slice(0, 140); } } } catch { EST.error = 'Claude no respondió bien'; break; }
         for (const [[n]] of ok) if (!I[n].cat) I[n].cat = 'sin clasificar';
         EST.mirados += ok.length; EST.error = '';
@@ -231,6 +265,17 @@ async function api(req, res, p, url) {
     await pipeline(req, fs.createWriteStream(path.join(CANCIONES, id)));
     return json(res, { ok: 1, nombre: id });
   }
+  if (que === 'claude') { // ¿el editor tiene con quien pensar? GET dice donde esta y si contesta; POST {ruta} lo señala a mano
+    if (req.method === 'POST') {
+      const ruta = String(JSON.parse((await cuerpo(req)).toString('utf8') || '{}').ruta || '').trim().replace(/^"|"$/g, '');
+      if (!ruta || !fs.existsSync(ruta)) return json(res, { error: 'no existe ese archivo' }, 400);
+      fs.mkdirSync(DATOS, { recursive: true }); fs.writeFileSync(F_CLAUDE, ruta); CLAUDE = { cmd: ruta, shell: false, hay: true };
+    }
+    if (!CLAUDE.hay) CLAUDE = buscaClaude();
+    if (!CLAUDE.hay) return json(res, { hay: false, responde: false, problema: FALTA.no });
+    const r = url.searchParams.get('probar') === '1' || req.method === 'POST' ? await preguntar('Responde solo con la palabra LISTO.') : null;
+    return json(res, { hay: true, ruta: CLAUDE.cmd, responde: r ? !r.falta && r.cod === 0 : null, problema: r?.falta || '' });
+  }
   if (que === 'fuentes') { // fuentes propias de la persona, para el hook y las palabras resaltadas
     if (!id) return json(res, lista(FUENTES, FUENTE));
     if (!FUENTE.test(id) || req.method !== 'PUT') return json(res, { error: 'La fuente tiene que ser ttf, otf o woff2.' }, 400);
@@ -319,7 +364,7 @@ ${pal.map((w) => w.w).join(' ')}
 </dicho>
 Voy a buscar en Pinterest imágenes de apoyo con estética cuidada para ilustrarlo. Dame 6 búsquedas: cada una nombra algo concreto que se menciona o que representa una idea del video (un objeto, un lugar, una acción), de 2 a 4 palabras, en inglés, y termina con la palabra aesthetic. Que sean distintas entre sí. Para cada una da también "tema": una o dos palabras en español.
 Responde SOLO con JSON válido: [{"q":"barrel sauna aesthetic","tema":"sauna"}]`);
-    if (sinClaude(r)) return json(res, { error: 'no encuentro el comando «claude» en este computador' }, 500);
+    if (r.falta) return json(res, { error: r.falta }, 500);
     let B; try { B = JSON.parse(r.sal.slice(r.sal.indexOf('['), r.sal.lastIndexOf(']') + 1)).filter((b) => b.q).slice(0, 6); } catch { return json(res, { error: 'no pude armar las búsquedas' }, 500); }
     fs.mkdirSync(dp, { recursive: true });
     const I = indice(), bajadas = new Set(); let n = 0;
@@ -360,7 +405,7 @@ Dame:
 - "titulo": el tema del video en 2 o 3 palabras, al estilo «Sauna 101» o «Testosterona 101».
 - "imagenes": alrededor de ${cuantas}, en orden, desde el primer segundo hasta el final. Cada una entra en la palabra donde empieza esa idea ("de" = índice de esa palabra) y se queda hasta que entra la siguiente: entre 2.5 y 6 segundos cada una. Tiene que mostrar lo que se está diciendo en ese momento; si no hay una exacta, la que mejor lo represente. "archivo" = el código exacto de la imagen. No repitas ninguna.
 Responde SOLO con JSON válido, sin texto antes ni después: {"titulo":"","imagenes":[{"de":0,"archivo":""}]}`);
-    if (sinClaude(r)) return json(res, { error: 'no encuentro el comando «claude» en este computador' }, 500);
+    if (r.falta) return json(res, { error: r.falta }, 500);
     try {
       const j = JSON.parse(r.sal.slice(r.sal.indexOf('{'), r.sal.lastIndexOf('}') + 1)), nombres = new Set(cat.map((e) => e.n)), usados = new Set(), imagenes = [];
       let libre = -1;
@@ -405,7 +450,7 @@ Cómo se edita este formato:
 - "archivo": el nombre exacto, tal como está en el banco. No repitas ninguno.
 Responde SOLO con JSON válido, sin texto antes ni después: [{"de":0,"archivo":"","modo":"fila","grupo":1,"seg":4}]`;
     const r = await preguntar(pedido);
-    if (sinClaude(r)) return json(res, { error: 'no encuentro el comando «claude» en este computador. Pon los apoyos a mano desde el banco.' }, 500);
+    if (r.falta) return json(res, { error: r.falta }, 500);
     try {
       const nombres = new Map(cat.map((e) => [e.n, e])), usados = new Set(), apoyos = [], G = new Map();
       const L = JSON.parse(r.sal.slice(r.sal.indexOf('['), r.sal.lastIndexOf(']') + 1)).filter((a) => Number.isInteger(a.de) && a.de >= 0 && a.de < pal.length && nombres.has(a.archivo)).sort((a, b) => a.de - b.de);
@@ -436,7 +481,7 @@ ${pal.map((w, i) => `${i}:${w.w}`).join(' ')}
 Elige alrededor de ${n} palabras clave para resaltar con color: la palabra que carga el significado de la frase (una cifra, el concepto, el resultado, el contraste). Una sola palabra por vez, nunca dos seguidas, repartidas por todo el video y no más de una cada 3 segundos. Nada de artículos, preposiciones ni muletillas.
 Responde SOLO con JSON válido: una lista de índices, por ejemplo [4, 19, 33]`;
     const r = await preguntar(pedido);
-    if (sinClaude(r)) return json(res, { error: 'no encuentro el comando «claude» en este computador. Resáltalas con doble clic en la línea de tiempo.' }, 500);
+    if (r.falta) return json(res, { error: r.falta }, 500);
     try {
       const L = JSON.parse(r.sal.slice(r.sal.indexOf('['), r.sal.lastIndexOf(']') + 1)).filter((i) => Number.isInteger(i) && i >= 0 && i < pal.length);
       return json(res, { resaltes: [...new Set(L)].sort((a, b) => a - b) });
@@ -472,7 +517,7 @@ ${bancoTxt ? '- Cada variante lleva además "fotos": 2 o 3 nombres de archivo de
 Responde SOLO con JSON válido, sin texto antes ni después y sin bloque de código:
 {"variantes":[{"lineas":["","",""],"porque":""},{"lineas":["","",""],"porque":""},{"lineas":["","",""],"porque":""}],"recomendada":0${conLista ? ',"puntos":[{"de":0,"texto":"1. ..."}]' : ''}}`;
     const r = await preguntar(pedido);
-    if (sinClaude(r)) return json(res, { error: 'no encuentro el comando «claude» en este computador. Escribe /feroz-hook en Claude Code y te lo propongo ahí.' }, 500);
+    if (r.falta) return json(res, { error: r.falta }, 500);
     try {
       const j = JSON.parse(r.sal.slice(r.sal.indexOf('{'), r.sal.lastIndexOf('}') + 1));
       const variantes = (j.variantes || []).filter((v) => Array.isArray(v.lineas) && v.lineas.some((s) => String(s || '').trim())).map((v) => ({ lineas: v.lineas.slice(0, 3).map((s) => String(s || '')), porque: String(v.porque || ''), fotos: (Array.isArray(v.fotos) ? v.fotos : []).filter((n) => fotosBanco.some((e) => e.n === n)).slice(0, 3) }));

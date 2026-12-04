@@ -31,7 +31,17 @@ El editor usa ese entorno solo: no hay que activarlo.
 1. Arranca el editor como explica la skill `feroz-editor` y comprueba que `http://localhost:4320/api/proyectos` responde.
 2. Comprueba las piezas: `<python del entorno> -c "import faster_whisper, mediapipe, cv2, numpy; print('ok')"`.
 
-Muestra una lista con ✓ o ✗ para: Node, FFmpeg, Python, piezas de Python, carpeta de trabajo y editor abierto. Si algo falla, explícalo en simple y propone cómo arreglarlo.
+## 5. Conectar el editor con el Claude de la persona
+El editor propone el hook, elige los apoyos y resalta palabras usando el Claude de la persona, llamándolo por dentro. Para eso necesita dos cosas: saber dónde está el programa `claude` y que ese programa tenga la sesión iniciada. Quien solo usa la app de escritorio normalmente **no** la tiene iniciada ahí, aunque esté usando Claude ahora mismo.
+
+1. Con el editor abierto, pide `http://localhost:4320/api/claude?probar=1`. Si responde `"responde": true`, ya está: sigue al resumen.
+2. Si dice `"hay": false`: busca el programa. Es la variable de entorno `CLAUDE_CODE_EXECPATH` de esta sesión; si no existe, lo que devuelva `command -v claude` (Mac) o `where claude` (Windows). Mándaselo al editor: `POST http://localhost:4320/api/claude` con `{"ruta": "<ruta completa>"}`.
+3. Si hay programa pero `"responde": false` (falta la sesión): explícale a la persona, en simple, que hay que iniciar sesión una sola vez para que el editor pueda usar su Claude, y que se va a abrir el navegador para que entre con **su misma cuenta**. Luego corre `"<ruta del programa>" auth login` y espera a que termine. La persona es quien inicia sesión en el navegador: nunca le pidas ni escribas su contraseña.
+4. Vuelve a pedir `http://localhost:4320/api/claude?probar=1` y confirma que ahora responde.
+
+Si la persona no quiere iniciar sesión, dile que el editor sigue sirviendo para cortar, editar a mano y exportar, y que el hook se lo puedes proponer tú con `/feroz-hook`.
+
+Muestra una lista con ✓ o ✗ para: Node, FFmpeg, Python, piezas de Python, carpeta de trabajo, editor abierto y Claude conectado al editor. Si algo falla, explícalo en simple y propone cómo arreglarlo.
 
 Avísale a la persona: la primera vez que suba un video se descarga el modelo de transcripción (unos 500 MB) y un video de 2 minutos tarda cerca de 9 minutos en prepararse.
 
